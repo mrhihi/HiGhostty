@@ -2642,8 +2642,12 @@ async function handleEvent(event: NativeEvent) {
       break;
     case "new-tab":
       // 繼承來源 surface 的設定失敗時（例如分割中的收藏終端機），退回只用目錄開新頁籤。
-      try { await newSurface(s?.cwd || currentSurface()?.cwd || defaultPath(), event.id || active?.focused); }
-      catch (error) { console.warn("new-tab 繼承來源失敗，改用目錄開啟", error); await newSurface(s?.cwd || currentSurface()?.cwd || defaultPath()); }
+      // 焦點在收藏頁籤時，新頁籤開成它底下的純 shell 子頁籤，才會留在同一個收藏／群組。
+      const cwd = s?.cwd || currentSurface()?.cwd || defaultPath();
+      const favoriteRoot = active && favoriteFor(active) ? rootOf(active) : undefined;
+      if (favoriteRoot) { await newSurface(cwd, undefined, undefined, { shell: true, parentId: favoriteRoot.id }); break; }
+      try { await newSurface(cwd, event.id || active?.focused); }
+      catch (error) { console.warn("new-tab 繼承來源失敗，改用目錄開啟", error); await newSurface(cwd); }
       break;
     case "duplicate-tab":
       // 快捷鍵事件不帶 surface id，用目前聚焦的終端機。
