@@ -1391,8 +1391,23 @@ function wireRowDrag(row: HTMLElement, kind: string, id: string) {
       // Dropped into another block: the favorite changes group (or leaves its group).
       const groupId = (block ?? moving.closest<HTMLElement>(".tab-block"))?.dataset.groupId;
       persistFavorites(moveGroupedItem(favorites, movingId, groupId ?? null, beforeId)).then(renderTabs).catch(notify);
+    } else if (kind === "tab") {
+      // A plain tab dropped into a group is saved as a favorite of that group.
+      const groupId = block?.dataset.groupId;
+      if (groupId) favoriteTabInGroup(movingId, groupId).catch(notify);
+      else { moveTab(movingId, beforeId); renderTabs(); }
     } else { moveTab(movingId, beforeId); renderTabs(); }
-  }, kind === "fav");
+  }, kind === "fav" || kind === "tab");
+}
+async function favoriteTabInGroup(tabId: string, groupId: string) {
+  const tab = tabs.find((item) => item.id === tabId);
+  if (!tab || tab.favoriteId) return;
+  const id = crypto.randomUUID();
+  await persistFavorites([...favorites, { id, kind: "tab", name: tabName(tab), tab: { ...savedTab(tab), favoriteId: id, title: undefined }, groupId }]);
+  tab.favoriteId = id;
+  recentFavoriteInstances.set(id, tab.id);
+  renderTabs();
+  document.querySelector(`[data-favorite-id="${id}"]`)?.classList.add("flash");
 }
 function wireTabDrag(row: HTMLElement, tab: Tab, nested: boolean) {
   if (nested) wireRowDrag(row, `child:${tab.parentId}`, tab.id);
@@ -1437,6 +1452,7 @@ function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, ho
     { text: tab.favoriteId ? t("app.editFavoriteEllipsis") : t("app.editTabEllipsis"), action: () => renameTab(tab) },
     { text: t("app.duplicateTab"), action: () => duplicateTab(tab, surface?.cwd || defaultPath()) },
     { text: t("app.cloneTab"), action: () => cloneTab(tab).catch(notify) },
+    { text: t("app.copyPath"), action: () => navigator.clipboard.writeText(surface?.cwd || defaultPath()).then(() => notify(t("app.pathCopied"))).catch(notify) },
     { item: "Separator" },
     ...launchMenuItems(surface?.cwd || defaultPath(), tabLaunchOptions(tab)),
     { item: "Separator" },
@@ -1484,6 +1500,7 @@ function favoriteMenuItems(item: WorkspaceFavorite): MenuEntry[] {
     { text: t("app.duplicateTab"), action: () => openFavorite(item, true) },
     { text: t("app.cloneTab"), action: () => copyFavorite(item).catch(notify) },
     { text: t("app.shellNewTab"), action: () => favoriteShellTab(item) },
+    { text: t("app.copyPath"), action: () => navigator.clipboard.writeText((existingFavoriteTab(item) && surfaces.get(existingFavoriteTab(item)!.focused)?.cwd) || item.tab.paths[0] || defaultPath()).then(() => notify(t("app.pathCopied"))).catch(notify) },
     { item: "Separator" },
     ...launchMenuItems((existingFavoriteTab(item) && surfaces.get(existingFavoriteTab(item)!.focused)?.cwd) || item.tab.paths[0] || defaultPath(), favoriteLaunchOptions(item)),
     { item: "Separator" },

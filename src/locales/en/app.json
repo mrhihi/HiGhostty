@@ -170,6 +170,8 @@
   "app.editTabEllipsis": "Edit tab…",
   "app.cloneTab": "Duplicate favorite tab",
   "app.duplicateTab": "Open new tab",
+  "app.copyPath": "Copy path",
+  "app.pathCopied": "Path copied",
   "app.tabActions": "Tab actions",
   "app.terminalNotOpen": "Terminal not open yet",
   "app.tmuxExitedEarly": "The tmux tab ended right after starting. The start command \"{command}\" may not be found; use an absolute path or check your PATH.",

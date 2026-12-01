@@ -170,6 +170,8 @@
   "app.editTabEllipsis": "編輯頁籤…",
   "app.cloneTab": "複製收藏頁籤",
   "app.duplicateTab": "開新頁籤",
+  "app.copyPath": "複製路徑",
+  "app.pathCopied": "已複製路徑",
   "app.tabActions": "頁籤動作",
   "app.terminalNotOpen": "終端機尚未開啟",
   "app.tmuxExitedEarly": "tmux 頁籤啟動後立刻結束，啟動命令「{command}」可能找不到；請改用絕對路徑或檢查 PATH。",
