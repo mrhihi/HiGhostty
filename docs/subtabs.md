@@ -1,0 +1,76 @@
+# 子頁籤橫向列
+
+有 `parentId` 的頁籤是「子頁籤」，一律只有一層。會產生子頁籤的操作：
+
+- 在收藏頁籤按 ⌘T（純 shell）。
+- ⌘⇧T（沿用來源的啟動命令與 tmux）。
+- 頁籤右鍵的 shell、啟動組。
+- 橫向列尾的「＋」（等同收藏頁籤的 ⌘T）。
+
+根頁籤和它的子頁籤合稱「一組」。
+
+## 版面
+
+- 左側 Workspace 只畫根頁籤，一組一列，子頁籤不再出現在左側。窄欄（`renderTabStrip`）也只列根頁籤。
+- 組內成員有 2 個以上時，`#workspace` 內出現橫向頁籤列 `#subtabs`，列出 `active` 所在那組的所有成員。
+  - `#subtabs` 跟 `#terminals` 是兄弟元素。`#workspace` 是縱向 flex，列高固定 34px，不換行，太多時橫向捲動。
+  - 原生 NSView 只蓋 `#terminals` 的矩形，所以頁籤列不會被終端機蓋住，不需要 `overlay-cutout`。
+  - 頁籤列出現、消失或換位置時，`#terminals` 的大小會跟著變。這時靠 `ResizeObserver` 觸發 `updateLayout()`，重送原生矩形。
+- 位置在設定的「視窗」卡片切換（`localStorage["subtab-position"]`，`top`／`bottom`，預設 `top`）。
+  - 選下方時，`#workspace` 加上 `subtabs-bottom`，用 `order` 把列排到下面。
+  - 只換位置時 `#terminals` 大小不變，`ResizeObserver` 不會觸發，所以切換時要明確呼叫 `scheduleLayout()`。
+- `#files`、`#empty` 與各浮層都是絕對定位，不受影響。
+
+## 狀態彙總
+
+規則只放 `src/subtabs.ts`，測試在 `tests/subtabs.test.mjs`。
+
+- 左側根頁籤列與窄欄按鈕顯示整組的狀態（`groupState`）：
+  - 待處理：取等級最高的，等級是 agent > prompt > signal（`attention.ts` 的 `alertRank`）。
+  - busy：任一終端機在動就算。
+  - 結束：全部終端機都結束才算。
+- 根頁籤列多一個成員數 badge（2 個以上時才顯示）。組內任一成員是 `active` 時，根頁籤列就標成選取。
+- 橫向列上每個頁籤只顯示自己的狀態。
+- 指示器（狀態點／AI icon、待處理底色與 pill、busy 呼吸、tmux、狀態文字、分割數）由 `main.ts` 的 `appendIndicators` 產生，左側列與橫向列共用。CSS 用 `:is(.tab-row, .subtab)` 共用同一組規則。
+
+## 名稱
+
+- 根頁籤用 `tabName`（收藏名稱或自訂標題）。
+- 子頁籤會繼承收藏的 `favoriteId`，用 `tabName` 會全部顯示成收藏名稱。所以子頁籤依序用 `tab.title`、終端機標題、`basename(cwd)`（`subTabLabel`）。
+  - 終端機標題變動很頻繁，`title` 事件只更新該頁籤的文字，不重畫整列。
+- 改名（`renameLinked`）：子頁籤只設自己的 `tab.title`，不會改到收藏名稱；根頁籤維持原本規則（已連結收藏的改收藏名稱）。
+
+## 操作
+
+- 橫向列：
+  - 單擊：切到該頁籤。
+  - 雙擊：就地改名。
+  - 中鍵或 ×：關閉（`requestClose` → `closeTab`）。
+  - 右鍵：跟左側列同一份選單（`tabMenuItems`）；Ctrl＋點按是 shell 選單。
+  - 「＋」：在組內開純 shell 子頁籤。
+- 點擊不留下 WebView 焦點，`keepTerminalFocus` 同時套在 `#tabs` 與 `#subtabs`，否則 ⌘T／⌘D 會送進 WebView。
+- 拖曳排序目前不支援（`row-drag.ts` 只處理 Y 軸）。左側列的拖曳一律以根頁籤為單位。
+
+## 快捷鍵與記住的成員
+
+- ⌘1～⌘9 只對應左側根頁籤（`rootTabs()`）；goto-tab -3（最後一個頁籤）跳到最後一個根頁籤。切到某組時，回到該組上次看的成員。
+- ⌘⇧[／⌘⇧]（goto-tab -1／-2）：
+  - `active` 所在的組有 2 個以上成員時，在組內循環（`cycleMember`）。
+  - 否則在根頁籤之間循環。
+- 「上次看的成員」記在 `lastViewed`（根頁籤 id → 成員 id，只存在記憶體）。
+  - 所有改變 `active` 的路徑最後都會呼叫 `renderTabs()`，記錄就寫在那裡。
+  - 根頁籤關閉、第一個子頁籤升為根（`promoteChildren`）時，記錄搬到新的根頁籤。
+  - 記住的成員已經不在時，退回根頁籤（`lastViewedMember`）。
+- `orderedTabs()`（含子頁籤）仍用於「關閉其他／右側頁籤」與 session 存檔。
+
+## 驗收清單（實機，debug 與 release 各一次；`npm test` 不涵蓋）
+
+- [ ] 在收藏頁籤按 ⌘T 兩次：左側只有一列、badge 顯示 3；上方出現 3 個橫向頁籤，名稱可分辨。
+- [ ] 子頁籤跑 `sleep 5; printf '\a'` 後切到別組：左側根頁籤列先呼吸，再出現待處理閃點與 pill。切回該組時，橫向列上那個子頁籤也有同樣指示，看過後清除。
+- [ ] 子頁籤跑 agent 停在詢問：prompt 辨識的 pill 出現在左側根頁籤列與橫向列。
+- [ ] 設定切到「下方」：列移到終端機下緣，終端機矩形正確、無重疊或空隙；分割窗格、git 資訊列、分隔線拖曳正常。
+- [ ] 上方位置時開檔案面板（⌘O）：浮層照常落下，關閉後列恢復；⌘⇧P、⌘⇧L 等浮層的 cutout 位置正確。
+- [ ] ⌘1～9 只對應左側根頁籤，並回到上次看的子頁籤；⌘⇧[／] 在橫向列內循環。
+- [ ] 橫向列：× 與中鍵關閉子頁籤；關閉根頁籤時第一個子頁籤升為根（列仍正確）；雙擊改名不影響收藏名稱；右鍵選單；「＋」。點擊後 ⌘T／⌘D 仍作用在終端機。
+- [ ] 收起側欄時，窄欄只列根頁籤並顯示彙總狀態。
+- [ ] 切換語言後，頁籤列與設定字串跟著改變。

@@ -8,14 +8,6 @@ export function insertPosition(centers: number[], dragged: number): number {
 
 const THRESHOLD = 5;
 
-// A tab row with sub-tabs moves together with the rows right under it.
-function unitOf(row: HTMLElement): HTMLElement[] {
-  const unit = [row];
-  if (!row.classList.contains("tab-parent")) return unit;
-  let next = row.nextElementSibling;
-  while (next instanceof HTMLElement && next.dataset.dragKind?.startsWith("child:")) { unit.push(next); next = next.nextElementSibling; }
-  return unit;
-}
 const shiftTo = (unit: HTMLElement[], offset: number) => { for (const element of unit) element.style.transform = offset ? `translateY(${offset}px)` : ""; };
 
 // Rows with the same data-drag-kind under the same parent can be reordered among themselves.
@@ -35,7 +27,7 @@ export function enableRowDrag(row: HTMLElement, onDrop: (moving: HTMLElement, be
     const clearMarks = () => { for (const el of document.querySelectorAll(".drop-target, .drop-before, .drop-end")) el.classList.remove("drop-target", "drop-before", "drop-end"); };
     const begin = () => {
       started = true;
-      unit = unitOf(row);
+      unit = [row];
       const kind = row.dataset.dragKind, id = row.dataset.dragId;
       const parent = row.parentElement;
       origin = row.closest(".tab-block");
@@ -47,7 +39,7 @@ export function enableRowDrag(row: HTMLElement, onDrop: (moving: HTMLElement, be
       height = (after ? after.getBoundingClientRect().top : own.bottom) - own.top;
       const skip = new Set(unit);
       others = all.filter((el) => !skip.has(el) && el.dataset.dragId !== id)
-        .map((el) => { const u = unitOf(el); const s = span(u); return { row: el, unit: u, center: (s.top + s.bottom) / 2 }; });
+        .map((el) => { const u = [el]; const s = span(u); return { row: el, unit: u, center: (s.top + s.bottom) / 2 }; });
       ownIndex = others.filter((item) => item.center < ownCenter).length;
       target = ownIndex;
       for (const item of others) for (const element of item.unit) element.classList.add("row-sliding");

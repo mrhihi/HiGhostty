@@ -57,6 +57,8 @@ import { formatEnv, normalizeEnv, parseEnv, sameEnv, type Env } from "./tab-env"
 import { newSessionName, restorable, tmuxCommand, validSession, withProgramDir, withProgramPath } from "./tmux";
 import { absentReply, agentCommand, agentInShell, alertInput, authorize, claimFor, commandLine, confirmedState, keysProblem, promptProblem, PROMPT_STALL_MS, shellPromptReady, startReady, commandProblem, errReply, findMatch, isShellName, usage, validKey, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, snippetInput, statusText, tailLines, waitLimit, waitSatisfied, WAIT_STATES, type Claim, type ControlMode, type Parsed, type Reply } from "./control";
 import { initTooltips } from "./tooltip";
+import { cycleMember, groupState, lastViewedMember, subTabLabel, type GroupState } from "./subtabs";
+import { renderSubtabBar } from "./subtab-bar";
 import "./style.css";
 
 type MenuEntry = { text: string; action: () => unknown } | { item: "Separator" };
@@ -135,9 +137,9 @@ root.innerHTML = `<header data-tauri-drag-region="deep"><b>◈ HiGhostty</b><spa
 <section id="panel-workspace" class="panel-content"><div class="drawer-heading"><strong data-i18n="app.workspace">Workspace</strong><button id="tab-git-toggle" class="icon-btn" title="Show git status on tabs" data-i18n-title="app.tabGitToggle" aria-label="Show git status on tabs" data-i18n-aria-label="app.tabGitToggle" aria-pressed="true">${icons.branch}</button><button id="new" class="icon-btn" title="New tab" data-i18n-title="app.newTab" aria-label="New tab" data-i18n-aria-label="app.newTab">${icons.plus}</button></div><div id="tabs" role="tree" aria-label="Workspace" data-i18n-aria-label="app.workspace"></div></section>
 <section id="panel-favorites" class="panel-content"><div class="drawer-heading"><strong data-i18n="app.favorites">Favorites</strong><button id="favorite-add" class="icon-btn" title="New favorite" data-i18n-title="app.addFavorite" aria-label="New favorite" data-i18n-aria-label="app.addFavorite">${icons.plus}</button><button id="favorite-group-add" class="icon-btn" title="New group" data-i18n-title="app.addGroup" aria-label="New group" data-i18n-aria-label="app.addGroup">${icons.folderPlus}</button></div><div id="favorite-add-options" class="inline-actions" hidden><button id="favorite-current-tab" class="ghost-btn wide-button"></button><button id="favorite-from-dir" class="ghost-btn wide-button" data-i18n="app.favoriteFromDir">Create favorite from folder…</button></div><div id="favorites"></div></section>
 <section id="panel-snippets" class="panel-content"><div class="drawer-heading"><strong data-i18n="app.snippets">Snippets</strong><button id="snippet-add" class="icon-btn" title="New snippet" data-i18n-title="app.addSnippet" aria-label="New snippet" data-i18n-aria-label="app.addSnippet">${icons.plus}</button></div><div id="snippet-list"></div></section>
-<section id="panel-settings" class="panel-content"><div class="drawer-heading"><strong data-i18n="app.settings">Settings</strong></div><div class="settings-content"><div class="settings-card"><h4>Ghostty</h4><p id="config-summary"></p><p id="config-path"></p><div class="button-row"><button id="open-config" class="ghost-btn" data-i18n="settings.openConfig">Open config file</button><button id="reload-config" class="ghost-btn" data-i18n="settings.reload">Reload</button></div></div><div class="settings-card"><h4 data-i18n="settings.window">Window</h4><p class="help" data-i18n="settings.windowHelp">Where the main window appears when the app opens. The size is always restored from last time.</p><select id="window-placement"><option value="center" data-i18n="settings.placementCenter">Center on screen</option><option value="remember" data-i18n="settings.placementRemember">Remember last position</option></select></div><div class="settings-card"><h4 data-i18n="settings.rules">Prompt detection rules</h4><p class="help" data-i18n="settings.rulesHelp">When an agent in a background tab stops to ask you something, the screen is recognized by these rules and you are notified. The rules file can add, replace or disable built-in rules.</p><p id="rules-summary"></p><div class="button-row"><button id="open-rules" class="ghost-btn" data-i18n="settings.openRules">Open rules file</button><button id="reload-rules" class="ghost-btn" data-i18n="settings.reload">Reload</button></div></div><div class="settings-card"><h4 data-i18n="settings.control">Agent control commands</h4><p class="help" data-i18n="settings.controlHelp">Lets agents inside terminals use highostty ctl to read other tabs, run in the background, and more. Read-only: view only. Full: can also open tabs and send input. Only newly opened tabs get the related environment variables.</p><select id="control-mode"><option value="off" data-i18n="settings.controlOff">Off</option><option value="readonly" data-i18n="settings.controlReadonly">Read-only</option><option value="full" data-i18n="settings.controlFull">Full</option></select><p class="help" data-i18n="settings.skillHelp">The skill teaches an agent how to use these commands. Nothing is written until you press a button: it goes into each agent's skills folder (skills/highostty/SKILL.md under ~/.claude, ~/.codex, ~/.copilot, ~/.gemini) and can be removed at any time. For other agents, copy the content into their global instructions.</p><div id="skill-list"></div><p id="skill-status"></p><div class="button-row"><button id="copy-skill" class="ghost-btn" data-i18n="settings.copySkill">Copy skill content</button></div></div><div class="settings-card"><h4 data-i18n="settings.diagnostics">Diagnostics</h4><pre id="config-diagnostics"></pre></div><div class="settings-card"><h4 data-i18n="settings.shortcuts">Shortcuts</h4><div class="shortcut-list"><kbd>⌘1～⌘9</kbd><span data-i18n="settings.sc.switchTab">Switch tabs</span><kbd>⌘⇧B</kbd><span data-i18n="settings.sc.sidebar">Toggle sidebar</span><kbd>⌘⇧P</kbd><span data-i18n="settings.sc.snippets">Snippets palette</span><kbd>⌘O / ⌘0</kbd><span data-i18n="settings.sc.files">Files panel</span><kbd>⌘T</kbd><span data-i18n="settings.sc.newTab">New tab</span><kbd>⌘⇧T</kbd><span data-i18n="settings.sc.childTab">Another tab in the same folder (child tab)</span><kbd>⌘D / ⌘⇧D</kbd><span data-i18n="settings.sc.split">Split</span></div></div></div></section>
+<section id="panel-settings" class="panel-content"><div class="drawer-heading"><strong data-i18n="app.settings">Settings</strong></div><div class="settings-content"><div class="settings-card"><h4>Ghostty</h4><p id="config-summary"></p><p id="config-path"></p><div class="button-row"><button id="open-config" class="ghost-btn" data-i18n="settings.openConfig">Open config file</button><button id="reload-config" class="ghost-btn" data-i18n="settings.reload">Reload</button></div></div><div class="settings-card"><h4 data-i18n="settings.window">Window</h4><p class="help" data-i18n="settings.windowHelp">Where the main window appears when the app opens. The size is always restored from last time.</p><select id="window-placement"><option value="center" data-i18n="settings.placementCenter">Center on screen</option><option value="remember" data-i18n="settings.placementRemember">Remember last position</option></select><p class="help" data-i18n="settings.subtabHelp">Where a tab's child tabs appear as a row of tabs.</p><select id="subtab-position"><option value="top" data-i18n="settings.subtabTop">Above the terminal</option><option value="bottom" data-i18n="settings.subtabBottom">Below the terminal</option></select></div><div class="settings-card"><h4 data-i18n="settings.rules">Prompt detection rules</h4><p class="help" data-i18n="settings.rulesHelp">When an agent in a background tab stops to ask you something, the screen is recognized by these rules and you are notified. The rules file can add, replace or disable built-in rules.</p><p id="rules-summary"></p><div class="button-row"><button id="open-rules" class="ghost-btn" data-i18n="settings.openRules">Open rules file</button><button id="reload-rules" class="ghost-btn" data-i18n="settings.reload">Reload</button></div></div><div class="settings-card"><h4 data-i18n="settings.control">Agent control commands</h4><p class="help" data-i18n="settings.controlHelp">Lets agents inside terminals use highostty ctl to read other tabs, run in the background, and more. Read-only: view only. Full: can also open tabs and send input. Only newly opened tabs get the related environment variables.</p><select id="control-mode"><option value="off" data-i18n="settings.controlOff">Off</option><option value="readonly" data-i18n="settings.controlReadonly">Read-only</option><option value="full" data-i18n="settings.controlFull">Full</option></select><p class="help" data-i18n="settings.skillHelp">The skill teaches an agent how to use these commands. Nothing is written until you press a button: it goes into each agent's skills folder (skills/highostty/SKILL.md under ~/.claude, ~/.codex, ~/.copilot, ~/.gemini) and can be removed at any time. For other agents, copy the content into their global instructions.</p><div id="skill-list"></div><p id="skill-status"></p><div class="button-row"><button id="copy-skill" class="ghost-btn" data-i18n="settings.copySkill">Copy skill content</button></div></div><div class="settings-card"><h4 data-i18n="settings.diagnostics">Diagnostics</h4><pre id="config-diagnostics"></pre></div><div class="settings-card"><h4 data-i18n="settings.shortcuts">Shortcuts</h4><div class="shortcut-list"><kbd>⌘1～⌘9</kbd><span data-i18n="settings.sc.switchTab">Switch tabs (sidebar tabs only)</span><kbd>⌘⇧B</kbd><span data-i18n="settings.sc.sidebar">Toggle sidebar</span><kbd>⌘⇧P</kbd><span data-i18n="settings.sc.snippets">Snippets palette</span><kbd>⌘O / ⌘0</kbd><span data-i18n="settings.sc.files">Files panel</span><kbd>⌘T</kbd><span data-i18n="settings.sc.newTab">New tab</span><kbd>⌘⇧T</kbd><span data-i18n="settings.sc.childTab">Another tab in the same folder (child tab)</span><kbd>⌘D / ⌘⇧D</kbd><span data-i18n="settings.sc.split">Split</span></div></div></div></section>
 </div></section><div id="drawer-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" data-i18n-aria-label="app.resizeSidebar" hidden></div><section id="drawer-detail" aria-label="Details" data-i18n-aria-label="app.detail"><div class="drawer-inner"></div></section><div id="detail-resizer" role="separator" aria-orientation="vertical" aria-label="Resize editor" data-i18n-aria-label="app.resizeDetail" hidden></div>
-<section id="workspace"><div id="terminals" aria-label="Native Ghostty workspace" data-i18n-aria-label="app.terminalsLabel"></div><section id="files" aria-label="Files" data-i18n-aria-label="app.files" hidden></section><div id="empty" hidden><p data-i18n="app.emptyHint">Choose a folder to get started.</p><button id="first" data-i18n="app.chooseFolder">Choose folder…</button></div></section></main>
+<section id="workspace"><div id="subtabs" role="tablist" aria-label="Tabs in this group" data-i18n-aria-label="app.subtabsLabel" hidden></div><div id="terminals" aria-label="Native Ghostty workspace" data-i18n-aria-label="app.terminalsLabel"></div><section id="files" aria-label="Files" data-i18n-aria-label="app.files" hidden></section><div id="empty" hidden><p data-i18n="app.emptyHint">Choose a folder to get started.</p><button id="first" data-i18n="app.chooseFolder">Choose folder…</button></div></section></main>
 <footer><span id="app-version" title="HiGhostty"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 9-9 9-9-9z"/><path d="M12 8l4 4-4 4-4-4z"/></svg><span id="app-version-text"></span></span><span id="search-status"></span></footer>
 <dialog id="confirm"><h3 data-i18n="app.confirmTitle">Close terminal?</h3><p data-i18n="app.confirmBody">These jobs are still running. Confirming will terminate them.</p><pre id="processes"></pre><div class="actions"><button id="cancel-close" data-i18n="app.cancel">Cancel</button><button id="force-close" class="danger" data-i18n="app.forceClose">Terminate and close</button></div></dialog>
 <dialog id="palette"><h3 id="palette-title" data-i18n="app.paletteTitle">Commands</h3><div id="palette-items"></div><div class="actions"><button id="close-palette" data-i18n="app.close">Close</button></div></dialog>
@@ -420,6 +422,19 @@ function orderedTabs(): Tab[] {
   const roots = orderTabsByFavorites(tabs.filter((tab) => rootOf(tab) === tab), favorites, folders.map((folder) => folder.id));
   return orderWithChildren([...roots, ...tabs.filter((tab) => rootOf(tab) !== tab)]);
 }
+// Sidebar rows (⌘1～⌘9, the narrow strip): root tabs only; child tabs live in the sub-tab bar.
+function rootTabs(): Tab[] {
+  return orderedTabs().filter((tab) => rootOf(tab) === tab);
+}
+function membersOf(tab: Tab): Tab[] {
+  const root = rootOf(tab);
+  return [root, ...childrenOf(root)];
+}
+// Root tab id → the member last shown in its group (memory only); see subtabs.ts lastViewedMember.
+const lastViewed = new Map<string, string>();
+function groupEntry(root: Tab) {
+  return lastViewedMember(membersOf(root), lastViewed.get(root.id));
+}
 function folderFavorites(folderId?: string) {
   return favorites.filter((item) => item.groupId === folderId);
 }
@@ -522,7 +537,7 @@ function refreshSnippetList() {
 function syncSelection() {
   const stack = drawerState.detailStack, top = detail();
   for (const row of document.querySelectorAll<HTMLElement>(".tab-row"))
-    row.classList.toggle("selected", row.dataset.tabId === active?.id || (top?.kind === "edit-tab" && top.tabId === row.dataset.tabId));
+    row.classList.toggle("selected", (!!active && row.dataset.tabId === rootOf(active).id) || (top?.kind === "edit-tab" && top.tabId === row.dataset.tabId));
   for (const row of document.querySelectorAll<HTMLElement>(".group-row"))
     row.classList.toggle("selected", stack.some((item) => (item.kind === "group" || item.kind === "edit-group") && item.groupId === row.dataset.groupId));
   for (const row of document.querySelectorAll<HTMLElement>(".favorite-row"))
@@ -984,7 +999,7 @@ function flushFilesState() {
 }
 function savedTab(tab: Tab, sessions = false): SavedTab {
   const ids = leaves(tab.tree);
-  return { tmux: tab.tmux, tmuxHideStatus: tab.tmuxHideStatus, tmuxSessions: sessions && tab.tmux ? ids.map((id) => surfaces.get(id)?.tmuxSession) : undefined, paths: ids.map((id) => surfaces.get(id)?.cwd || ""), tree: savedTree(tab.tree, ids), focused: Math.max(0, ids.indexOf(tab.focused)), title: tab.favoriteId ? undefined : tab.title, command: tab.command, commandInShell: tab.commandInShell, env: tab.env, favoriteId: tab.favoriteId, files: saveFiles(tab.files) };
+  return { tmux: tab.tmux, tmuxHideStatus: tab.tmuxHideStatus, tmuxSessions: sessions && tab.tmux ? ids.map((id) => surfaces.get(id)?.tmuxSession) : undefined, paths: ids.map((id) => surfaces.get(id)?.cwd || ""), tree: savedTree(tab.tree, ids), focused: Math.max(0, ids.indexOf(tab.focused)), title: tab.favoriteId && !tab.parentId ? undefined : tab.title, command: tab.command, commandInShell: tab.commandInShell, env: tab.env, favoriteId: tab.favoriteId, files: saveFiles(tab.files) };
 }
 // ── Attention: bell / notification / agent waiting ──────────────────────────
 let attention: AttentionState = emptyAttention;
@@ -1099,18 +1114,18 @@ function renderTabStrip() {
   const strip = $("tab-strip"), toggle = $("rail-tabstrip");
   toggle.classList.toggle("active", showTabStrip);
   toggle.setAttribute("aria-pressed", String(showTabStrip));
-  const arranged = orderedTabs();
+  const arranged = rootTabs();
   const visible = showTabStrip && drawerState.panel !== "workspace" && arranged.length > 0;
   strip.hidden = !visible;
   if (!visible) { strip.replaceChildren(); return; }
   strip.replaceChildren(...arranged.map((tab, index) => {
-    const ids = leaves(tab.tree), surface = surfaces.get(tab.focused);
+    const surface = surfaces.get(tab.focused), state = stateOf(membersOf(tab));
     const key = index < 9 ? String(index + 1) : "·";
-    const btn = button("", () => activate(tab).catch(notify), "");
-    btn.className = "strip-btn" + (tab === active ? " active" : "");
+    const btn = button("", () => activate(groupEntry(tab)).catch(notify), "");
+    btn.className = "strip-btn" + (active && rootOf(active) === tab ? " active" : "");
     btn.dataset.tabId = tab.id;
-    btn.classList.toggle("exited", ids.every((id) => surfaces.get(id)?.exited));
-    btn.classList.toggle("busy", ids.some((id) => busy.has(id)));
+    btn.classList.toggle("exited", state.exited);
+    btn.classList.toggle("busy", state.busy);
     const folder = tabFolder(tab);
     if (folder) btn.style.setProperty("--group-color", folder.color);
     const aiTool = parseLaunch(tab.command)?.tool, aiIcon = aiTool && resolveIcon(aiTool.id, launchTools().icons);
@@ -1118,7 +1133,7 @@ function renderTabStrip() {
       btn.innerHTML = aiToolIcons[aiIcon.mark];
       const num = document.createElement("span"); num.className = "strip-key"; num.textContent = key; btn.append(num);
     } else btn.textContent = key;
-    const alert = ids.map((id) => attention.get(id)).find(Boolean);
+    const alert = state.alert;
     const lines = [`${index < 9 ? `⌘${index + 1} · ` : ""}${tabName(tab)}`];
     if (surface?.cwd) lines.push(surface.cwd);
     if (tab.status) lines.push(tab.status);
@@ -1270,8 +1285,7 @@ async function scanAttention() {
 }
 // 頁籤列的點擊不留下鍵盤焦點：游標點到頁籤（或其按鈕）後，焦點一律回到終端機，
 // 否則 ⌘T／⌘D 等 surface 層快捷鍵會送進 WebView 而沒反應。
-function keepTerminalFocus() {
-  const list = $("tabs");
+function keepTerminalFocus(list: HTMLElement) {
   list.addEventListener("mousedown", (event) => {
     if (event.target instanceof Element && event.target.closest("button") && !event.target.closest("input")) event.preventDefault();
   });
@@ -1280,32 +1294,11 @@ function keepTerminalFocus() {
     setTimeout(() => { if (active && !dialogsOpen()) native({ op: "focus", id: active.focused }).catch(() => {}); }, 0);
   });
 }
-// 同目錄有多個終端機時，原頁籤變成一列虛擬的父層，所有真正的終端機頁籤（含原本那個）
-// 都掛在底下；只剩一個時自然還原成單一列。
-const collapsedTabGroups = new Set<string>();
-function appendTabGroup(parent: HTMLElement, root: Tab, folder: FavoriteFolder | undefined, hotkey: (tab: Tab) => number | undefined) {
-  const kids = childrenOf(root);
-  if (!kids.length) { appendTabRow(parent, root, folder, hotkey(root)); return; }
-  const members = [root, ...kids];
-  const collapsed = collapsedTabGroups.has(root.id);
-  const head = document.createElement("div"); head.className = "row tab-parent" + (collapsed && members.includes(active!) ? " selected" : "");
-  if (folder) head.style.setProperty("--group-color", folder.color);
-  const toggle = button("", () => { if (collapsed) collapsedTabGroups.delete(root.id); else collapsedTabGroups.add(root.id); renderTabs(); }, collapsed ? t("app.expand") : t("app.collapse"));
-  toggle.className = "row-label tab-parent-label"; toggle.setAttribute("aria-expanded", String(!collapsed));
-  const chevron = document.createElement("span"); chevron.className = "group-chevron" + (collapsed ? "" : " expanded"); chevron.innerHTML = icons.chevron;
-  const label = document.createElement("span"); label.textContent = tabName(root);
-  toggle.replaceChildren(chevron, label);
-  const count = document.createElement("span"); count.className = "badge"; count.textContent = String(members.length); count.title = t("app.sameDirTerminals", { n: members.length });
-  head.append(toggle, count);
-  head.dataset.tabId = root.id;
-  wireTabDrag(head, root, false);
-  parent.append(head);
-  if (collapsed) return;
-  for (const tab of members) appendTabRow(parent, tab, folder, hotkey(tab), true);
-}
 function renderTabs() {
   scheduleSessionSave();
-  const arranged = orderedTabs();
+  // Every path that changes the active tab ends here, so this is where the group remembers it.
+  if (active) lastViewed.set(rootOf(active).id, active.id);
+  const arranged = rootTabs();
   const list = $("tabs");
   list.replaceChildren();
   const caption = (text: string) => { const el = document.createElement("div"); el.className = "caption"; el.textContent = text; return el; };
@@ -1316,11 +1309,11 @@ function renderTabs() {
   const hotkey = (tab: Tab) => { const index = arranged.indexOf(tab); return index >= 0 && index < 9 ? index + 1 : undefined; };
   const looseRoots = loose.filter((item) => !item.parentId);
   const looseFavorites = favorites.filter((item) => !folders.some((folder) => folder.id === item.groupId));
-  for (const tab of looseRoots.filter((item) => !looseFavorites.some((favorite) => favorite.id === item.favoriteId))) appendTabGroup(ungrouped, tab, undefined, hotkey);
+  for (const tab of looseRoots.filter((item) => !looseFavorites.some((favorite) => favorite.id === item.favoriteId))) appendTabRow(ungrouped, tab, undefined, hotkey(tab));
   // Ungrouped favorites follow favorite order, like grouped ones: opening a terminal never moves a row.
   for (const favorite of looseFavorites) {
     const instances = looseRoots.filter((tab) => tab.favoriteId === favorite.id);
-    for (const tab of instances) appendTabGroup(ungrouped, tab, undefined, hotkey);
+    for (const tab of instances) appendTabRow(ungrouped, tab, undefined, hotkey(tab));
     if (!instances.length) appendWorkspaceFavoriteRow(ungrouped, favorite);
   }
   if (!loose.length && !looseFavorites.length) ungrouped.append(help(t("app.noUngroupedTabs")));
@@ -1345,13 +1338,13 @@ function renderTabs() {
       const dot = document.createElement("span"); dot.className = "group-dot";
       const label = document.createElement("span"); label.className = "group-heading-name"; label.textContent = folder.name;
       const count = document.createElement("span"); count.className = "badge"; count.textContent = String(items.length);
-      const activeMark = document.createElement("span"); activeMark.className = "active-mark"; activeMark.title = t("app.currentTabInGroup"); activeMark.hidden = !collapsed || !openTabs.includes(active!);
+      const activeMark = document.createElement("span"); activeMark.className = "active-mark"; activeMark.title = t("app.currentTabInGroup"); activeMark.hidden = !collapsed || !active || !openTabs.includes(rootOf(active));
       heading.append(chevron, dot, label, count, activeMark);
       const children = document.createElement("div"); children.className = "group-children"; children.hidden = collapsed;
       // Favorite order is the only order: opening a terminal changes a row's look, never its place.
       for (const favorite of items) {
         const instances = openTabs.filter((tab) => !tab.parentId && tab.favoriteId === favorite.id);
-        for (const tab of instances) appendTabGroup(children, tab, folder, hotkey);
+        for (const tab of instances) appendTabRow(children, tab, folder, hotkey(tab));
         if (!instances.length) appendWorkspaceFavoriteRow(children, favorite, folder);
       }
       if (!items.length) children.append(help(t("app.noFavoritesInCategory")));
@@ -1363,6 +1356,7 @@ function renderTabs() {
   $("rail-exited").hidden = !tabs.some((tab) => leaves(tab.tree).every((id) => surfaces.get(id)?.exited));
   $("empty").hidden = tabs.length > 0;
   renderTabStrip();
+  renderSubtabs();
   const top = detail();
   if (top?.kind === "edit-tab" && !tabs.some((tab) => tab.id === top.tabId)) renderDetail();
   renderFavorites();
@@ -1382,7 +1376,7 @@ function moveTab(movingId: string, beforeId?: string) {
 }
 // Rows reorder by pointer (see row-drag.ts). A favorite's row, open or not, reorders the
 // favorite itself, so the order is remembered whether or not a terminal is open; other
-// tabs reorder the open list, sub-tabs only among their siblings.
+// tabs reorder the open list. Child tabs have no sidebar row (they are in the sub-tab bar).
 function wireRowDrag(row: HTMLElement, kind: string, id: string) {
   row.dataset.dragKind = kind; row.dataset.dragId = id;
   enableRowDrag(row, (moving, before, block) => {
@@ -1391,13 +1385,13 @@ function wireRowDrag(row: HTMLElement, kind: string, id: string) {
       // Dropped into another block: the favorite changes group (or leaves its group).
       const groupId = (block ?? moving.closest<HTMLElement>(".tab-block"))?.dataset.groupId;
       persistFavorites(moveGroupedItem(favorites, movingId, groupId ?? null, beforeId)).then(renderTabs).catch(notify);
-    } else if (kind === "tab") {
+    } else {
       // A plain tab dropped into a group is saved as a favorite of that group.
       const groupId = block?.dataset.groupId;
       if (groupId) favoriteTabInGroup(movingId, groupId).catch(notify);
       else { moveTab(movingId, beforeId); renderTabs(); }
-    } else { moveTab(movingId, beforeId); renderTabs(); }
-  }, kind === "fav" || kind === "tab");
+    }
+  }, true);
 }
 async function favoriteTabInGroup(tabId: string, groupId: string) {
   const tab = tabs.find((item) => item.id === tabId);
@@ -1409,57 +1403,69 @@ async function favoriteTabInGroup(tabId: string, groupId: string) {
   renderTabs();
   document.querySelector(`[data-favorite-id="${id}"]`)?.classList.add("flash");
 }
-function wireTabDrag(row: HTMLElement, tab: Tab, nested: boolean) {
-  if (nested) wireRowDrag(row, `child:${tab.parentId}`, tab.id);
-  else if (tab.favoriteId && favoriteOf(tab)) wireRowDrag(row, "fav", tab.favoriteId);
+function wireTabDrag(row: HTMLElement, tab: Tab) {
+  if (tab.favoriteId && favoriteOf(tab)) wireRowDrag(row, "fav", tab.favoriteId);
   else wireRowDrag(row, "tab", tab.id);
 }
-function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, hotkey?: number, nested = false) {
-  const ids = leaves(tab.tree), surface = surfaces.get(tab.focused);
-  const top = detail();
-  const editingThis = top?.kind === "edit-tab" && top.tabId === tab.id;
-  const row = document.createElement("div"); row.className = "row tab-row" + (tab === active || editingThis ? " selected" : ""); row.dataset.tabId = tab.id;
-  row.classList.toggle("child", nested);
-  if (folder) row.style.setProperty("--group-color", folder.color);
-  wireTabDrag(row, tab, nested);
-  const alert = ids.map((id) => attention.get(id)).find(Boolean);
+function stateOf(members: Tab[]): GroupState {
+  return groupState(members.flatMap((tab) => leaves(tab.tree)), attention, busy, (id) => !!surfaces.get(id)?.exited);
+}
+// Shared by sidebar rows and the sub-tab bar: alert/busy classes, status dot or AI icon, the label,
+// tmux mark, status note, alert pill and split count. `state` is the tab's own or its whole group's.
+function appendIndicators(row: HTMLElement, tab: Tab, state: GroupState, label: HTMLElement) {
+  const ids = leaves(tab.tree), alert = state.alert;
   if (alert) { row.classList.add("has-alert"); row.dataset.alert = alert.prompt?.low ? "maybe" : "yes"; }
-  if (ids.some((id) => busy.has(id))) row.classList.add("busy");
-  const state = document.createElement("span"); state.className = "status-dot"; state.classList.toggle("exited", ids.every((id) => surfaces.get(id)?.exited));
-  state.title = ids.every((id) => surfaces.get(id)?.exited) ? t("app.terminalExited") : t("app.terminalOpen");
-  const label = button(tabName(tab), () => activate(tab), surface?.cwd); label.className = "row-label"; label.ondblclick = () => inlineRename(tab, label);
+  if (state.busy) row.classList.add("busy");
+  const dot = document.createElement("span"); dot.className = "status-dot"; dot.classList.toggle("exited", state.exited);
+  dot.title = state.exited ? t("app.terminalExited") : t("app.terminalOpen");
   // A tab launched with an AI tool shows that tool's icon in place of the status dot (settings can change or hide it).
   const aiTool = parseLaunch(tab.command)?.tool, aiIcon = aiTool && resolveIcon(aiTool.id, launchTools().icons);
   if (aiTool && (aiIcon?.mark || aiIcon?.text)) {
-    const mark = document.createElement("span"); mark.className = "ai-mark"; mark.title = `${aiTool.label} · ${state.title}`;
+    const mark = document.createElement("span"); mark.className = "ai-mark"; mark.title = `${aiTool.label} · ${dot.title}`;
     if (aiIcon.mark && aiToolIcons[aiIcon.mark]) mark.innerHTML = aiToolIcons[aiIcon.mark]; else mark.textContent = aiIcon.text ?? "";
-    mark.classList.toggle("exited", state.classList.contains("exited"));
+    mark.classList.toggle("exited", state.exited);
     row.append(mark);
-  } else row.append(state);
+  } else row.append(dot);
   row.append(label);
   if (tab.tmux || ids.some((id) => surfaces.get(id)?.tmuxSession)) row.append(tmuxMark());
   if (tab.status) { const note = document.createElement("span"); note.className = "tab-status"; note.textContent = tab.status; note.title = tab.status; row.append(note); }
-  const rowEntry = showTabGit && surface?.cwd ? tabGit.get(surface.cwd) : undefined;
-  const rowGit = rowEntry?.info, rowWt = rowEntry?.worktree;
   if (alert) { const pill = document.createElement("span"); pill.className = "alert-pill"; pill.textContent = alert.prompt?.low ? t("app.waiting") : alert.title; pill.title = alert.prompt ? [alert.prompt.question, ...alert.prompt.options].filter(Boolean).join("\n") : alert.body; row.append(pill); }
   if (ids.length > 1) { const badge = document.createElement("span"); badge.className = "badge"; badge.textContent = String(ids.length); badge.title = t("app.splitTitle", { n: ids.length }); row.append(badge); }
-  // Git state sits at the right end of the content, just before the hotkey/menu slot.
-  if (rowGit) row.append(tabGitBadge(rowGit, rowWt));
-  // One slot at the row end: the ⌘N hint at rest, a floating "more" button on
-  // hover. The button overlays the hint so hovering never reflows the label.
-  const menu = () => popupMenu([
+}
+// Right-click menu of a tab, in the sidebar and in the sub-tab bar.
+function tabMenuItems(tab: Tab, label: HTMLButtonElement): MenuEntry[] {
+  const ids = leaves(tab.tree), cwd = surfaces.get(tab.focused)?.cwd || defaultPath();
+  return [
     { text: t("app.rename"), action: async () => { await native({ op: "focus-web" }); inlineRename(tab, label); } },
     { text: tab.favoriteId ? t("app.editFavoriteEllipsis") : t("app.editTabEllipsis"), action: () => renameTab(tab) },
-    { text: t("app.duplicateTab"), action: () => duplicateTab(tab, surface?.cwd || defaultPath()) },
+    { text: t("app.duplicateTab"), action: () => duplicateTab(tab, cwd) },
     { text: t("app.cloneTab"), action: () => cloneTab(tab).catch(notify) },
-    { text: t("app.copyPath"), action: () => navigator.clipboard.writeText(surface?.cwd || defaultPath()).then(() => notify(t("app.pathCopied"))).catch(notify) },
+    { text: t("app.copyPath"), action: () => navigator.clipboard.writeText(cwd).then(() => notify(t("app.pathCopied"))).catch(notify) },
     { item: "Separator" },
-    ...launchMenuItems(surface?.cwd || defaultPath(), tabLaunchOptions(tab)),
+    ...launchMenuItems(cwd, tabLaunchOptions(tab)),
     { item: "Separator" },
     ...shellMenuItems(tab),
     { item: "Separator" },
     { text: t("app.closeTab"), action: () => requestClose(ids, (force) => closeTab(tab, force)) },
-  ]);
+  ];
+}
+// A sidebar row stands for a root tab and its whole group (see renderSubtabs for the members).
+function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, hotkey?: number) {
+  const surface = surfaces.get(tab.focused), members = membersOf(tab);
+  const top = detail();
+  const editingThis = top?.kind === "edit-tab" && top.tabId === tab.id;
+  const row = document.createElement("div"); row.className = "row tab-row" + ((active && rootOf(active) === tab) || editingThis ? " selected" : ""); row.dataset.tabId = tab.id;
+  if (folder) row.style.setProperty("--group-color", folder.color);
+  wireTabDrag(row, tab);
+  const label = button(tabName(tab), () => activate(groupEntry(tab)), surface?.cwd); label.className = "row-label"; label.ondblclick = () => inlineRename(tab, label);
+  appendIndicators(row, tab, stateOf(members), label);
+  if (members.length > 1) { const count = document.createElement("span"); count.className = "badge"; count.textContent = String(members.length); count.title = t("app.groupTabs", { n: members.length }); row.append(count); }
+  const rowEntry = showTabGit && surface?.cwd ? tabGit.get(surface.cwd) : undefined;
+  // Git state sits at the right end of the content, just before the hotkey/menu slot.
+  if (rowEntry?.info) row.append(tabGitBadge(rowEntry.info, rowEntry.worktree));
+  // One slot at the row end: the ⌘N hint at rest, a floating "more" button on
+  // hover. The button overlays the hint so hovering never reflows the label.
+  const menu = () => popupMenu(tabMenuItems(tab, label));
   const slot = document.createElement("span"); slot.className = "tab-slot";
   if (hotkey) { const key = document.createElement("kbd"); key.className = "tab-key"; key.textContent = `⌘${hotkey}`; slot.append(key); }
   const more = button("", menu, t("app.tabActions")); more.className = "icon-btn tab-more"; more.innerHTML = icons.more;
@@ -1467,8 +1473,35 @@ function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, ho
   row.oncontextmenu = (event) => { event.preventDefault(); if (event.ctrlKey) popupMenu(shellMenuItems(tab)); else menu(); };
   // The whole row switches tabs, not just the label: clicks on the alert pill,
   // status text, dot or empty space land here. Real controls handle themselves.
-  row.onclick = (event) => { if (event.target instanceof Element && event.target.closest("button, input, kbd")) return; activate(tab); };
+  row.onclick = (event) => { if (event.target instanceof Element && event.target.closest("button, input, kbd")) return; activate(groupEntry(tab)); };
   row.append(slot); parent.append(row);
+}
+// The active group's members as a row of tabs above/below the terminals (subtab-bar.ts); hidden for a lone tab.
+function renderSubtabs() {
+  const members = active ? membersOf(active) : [];
+  const folder = active && tabFolder(active);
+  renderSubtabBar($("subtabs"), members, active, {
+    decorate: (element, tab, label) => {
+      const surface = surfaces.get(tab.focused);
+      label.textContent = memberName(tab);
+      label.title = [memberName(tab), surface?.cwd].filter(Boolean).join("\n");
+      if (folder) element.style.setProperty("--group-color", folder.color);
+      appendIndicators(element, tab, stateOf([tab]), label);
+    },
+    activate: (tab) => { activate(tab).catch(notify); },
+    close: (tab) => { requestClose(leaves(tab.tree), (force) => closeTab(tab, force)).catch(notify); },
+    rename: (tab, label) => inlineRename(tab, label),
+    menu: (tab, event, label) => { popupMenu(event.ctrlKey ? shellMenuItems(tab) : tabMenuItems(tab, label)); },
+    add: () => {
+      const root = active && rootOf(active);
+      if (root) newSurface(surfaces.get(active!.focused)?.cwd || defaultPath(), undefined, undefined, { shell: true, parentId: root.id }).catch(notify);
+    },
+  });
+}
+// The name a member shows in the sub-tab bar; children are told apart by their own title (subtabs.ts).
+function memberName(tab: Tab) {
+  const surface = surfaces.get(tab.focused);
+  return subTabLabel({ isRoot: !tab.parentId, rootName: tabName(tab), title: tab.title, surfaceTitle: surface?.title, cwd: surface?.cwd });
 }
 // Ctrl+click on a tab or favorite: a plain shell in its folder, ignoring any launch command.
 // macOS sends Ctrl+click as a contextmenu event, so callers use oncontextmenu.
@@ -1553,15 +1586,15 @@ function appendWorkspaceFavoriteRow(parent: HTMLElement, item: WorkspaceFavorite
   row.append(edit); parent.append(row);
 }
 function tmuxMark() { const mark = document.createElement("span"); mark.className = "tmux-mark"; mark.textContent = "tmux"; mark.title = t("app.tmuxTabMark"); return mark; }
-// A linked tab is named by its favorite; anything else keeps its own title.
+// A linked root tab is named by its favorite; anything else (child tabs too) keeps its own title.
 function renameLinked(tab: Tab, value: string) {
   const favorite = favoriteOf(tab);
-  if (!favorite) { tab.title = value || undefined; return; }
+  if (!favorite || tab.parentId) { tab.title = value || undefined; return; }
   if (!value || value === favorite.name) return;
   persistFavorites(favorites.map((item) => item.id === favorite.id ? { ...item, name: value } : item)).then(() => { renderTabs(); renderFavorites(); }).catch(notify);
 }
 function inlineRename(tab: Tab, label: HTMLButtonElement) {
-  const input = document.createElement("input"); input.className = "inline-rename"; input.value = tabName(tab);
+  const input = document.createElement("input"); input.className = "inline-rename"; input.value = memberName(tab);
   label.replaceWith(input); input.focus(); input.select();
   let done = false;
   const finish = (save: boolean) => { if (done) return; done = true; if (save) renameLinked(tab, input.value.trim()); renderTabs(); };
@@ -2018,7 +2051,8 @@ async function restoreSnapshot(value: { tabs?: SavedTab[] }) {
       }
       tab.tree = restoreTree(saved.tree, ids);
       tab.focused = ids[saved.focused] || ids[0];
-      tab.title = saved.favoriteId ? undefined : saved.title;
+      // A favorite's root is named by the favorite; child tabs keep their own title.
+      tab.title = saved.favoriteId && saved.parent === undefined ? undefined : saved.title;
       tab.command = saved.command;
       tab.commandInShell = saved.commandInShell;
       tab.favoriteId = saved.favoriteId;
@@ -2083,11 +2117,17 @@ async function forgetSurface(id: string) {
   if (!tab) return;
   const tree = removeLeaf(tab.tree, id);
   if (!tree) {
+    const parent = tab.parentId ? tabs.find((item) => item.id === tab.parentId) : undefined;
     const heir = promoteChildren(tabs, tab.id);
     if (heir && tab.favoriteId) heir.favoriteId = tab.favoriteId;
+    // The group lives on under its new root; a remembered member that was the closed root falls back to it.
+    const viewed = lastViewed.get(tab.id);
+    lastViewed.delete(tab.id);
+    if (heir && viewed) lastViewed.set(heir.id, viewed);
     tabs = tabs.filter((t) => t !== tab);
     if (tab.files?.detached) invoke("close_files_window", { tab: tab.id }).catch(() => {});
-    if (active === tab) active = heir || tabs.at(-1);
+    // A closed child hands over to its group (last viewed member, else the root), not to an unrelated tab.
+    if (active === tab) active = heir || (parent && groupEntry(parent)) || tabs.at(-1);
   } else {
     tab.tree = tree;
     if (tab.focused === id) tab.focused = leaves(tree)[0];
@@ -2587,6 +2627,9 @@ async function handleEvent(event: NativeEvent) {
       if (s) {
         if (titleSpinnerStopped(s.title, event.title || "")) raiseAlert(s.id, "signal", t("app.alertStopped"), "");
         s.title = event.title || "";
+        // A child's name in the sub-tab bar may be its terminal title; update the text only (titles change often).
+        const owner = tabFor(s.id), label = owner && $("subtabs").querySelector(`.subtab[data-tab-id="${CSS.escape(owner.id)}"] .subtab-label`);
+        if (owner && label instanceof HTMLElement && owner.focused === s.id) { label.textContent = memberName(owner); label.title = [memberName(owner), s.cwd].filter(Boolean).join("\n"); }
         if (event.id === active?.focused)
           await win.setTitle(s.title ? `${s.title} — HiGhostty` : "HiGhostty");
       }
@@ -2701,19 +2744,21 @@ async function handleEvent(event: NativeEvent) {
       break;
     }
     case "goto-tab": {
-      const arranged = orderedTabs();
+      // ⌘1～⌘9 and "last" count sidebar (root) tabs and open the group's last viewed member;
+      // previous/next cycle within the sub-tab bar when it is shown, otherwise among root tabs.
+      const arranged = rootTabs();
       if (!arranged.length) break;
-      const index = active ? arranged.indexOf(active) : 0,
-        v = event.value!;
+      const v = event.value!;
+      if ((v === -1 || v === -2) && active && membersOf(active).length > 1) {
+        await activate(cycleMember(membersOf(active), active, v === -1 ? -1 : 1));
+        break;
+      }
+      const root = active ? rootOf(active) : arranged[0];
       const next =
-        v === -1
-          ? (index - 1 + arranged.length) % arranged.length
-          : v === -2
-            ? (index + 1) % arranged.length
-            : v === -3
-              ? arranged.length - 1
-              : Math.min(arranged.length - 1, Math.max(0, v - 1));
-      await activate(arranged[next]);
+        v === -1 || v === -2
+          ? cycleMember(arranged, root, v === -1 ? -1 : 1)
+          : arranged[v === -3 ? arranged.length - 1 : Math.min(arranged.length - 1, Math.max(0, v - 1))];
+      await activate(groupEntry(next));
       break;
     }
     case "move-tab":
@@ -2855,6 +2900,14 @@ action("open-rules", () => invoke("prompt_rules_open"));
   const placement = $("window-placement") as HTMLSelectElement;
   invoke<string>("window_placement").then((mode) => { placement.value = mode; }).catch(() => {});
   placement.addEventListener("change", () => { invoke("set_window_placement", { mode: placement.value }).catch(notify); });
+}
+{
+  // Sub-tab bar above (default) or below the terminals; moving it resizes #terminals, so lay out again.
+  const position = $("subtab-position") as HTMLSelectElement;
+  const apply = () => { $("workspace").classList.toggle("subtabs-bottom", position.value === "bottom"); scheduleLayout(); };
+  try { position.value = localStorage.getItem("subtab-position") === "bottom" ? "bottom" : "top"; } catch {}
+  apply();
+  position.addEventListener("change", () => { try { localStorage.setItem("subtab-position", position.value); } catch {} apply(); });
 }
 {
   const mode = $("control-mode") as HTMLSelectElement;
@@ -3061,7 +3114,8 @@ async function start() {
   await listen<ControlRequest>("control-request", ({ payload }) => { handleControl(payload).catch(notify); });
   applyConfig(await native<NativeConfig>({ op: "init" }));
   initialized = true;
-  keepTerminalFocus();
+  keepTerminalFocus($("tabs"));
+  keepTerminalFocus($("subtabs"));
   // Directories dropped on the app icon (Finder/Dock); may arrive before or after startup.
   const openPending = async () => {
     for (const path of await invoke<string[]>("take_pending_open_paths")) {

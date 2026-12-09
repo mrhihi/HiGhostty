@@ -134,6 +134,15 @@
 - 分隔線是 gap 內的 HTML，以 index 重用元素（拖曳中不可重建）；幾何只放 `model.ts` 並補 `tests/model.test.mjs`。
 - 改完照 `docs/splits.md` 的驗收清單實機操作。
 
+## 子頁籤橫向列（`src/subtabs.ts`、`src/subtab-bar.ts`、`src/main.ts` 的 `renderSubtabs`／`appendIndicators`）
+
+修改子頁籤（`parentId`）的顯示、左側頁籤列、⌘1～9／goto-tab，或 `#workspace` 結構前，先讀 `docs/subtabs.md`。重點：
+
+- 左側只畫根頁籤（彙總整組狀態＋成員數）；子頁籤只在 `#subtabs` 橫向列。彙總、循環、名稱、上次看的成員等規則只放 `src/subtabs.ts` 並補 `tests/subtabs.test.mjs`；DOM 只放 `src/subtab-bar.ts`。
+- `#subtabs` 是 `#terminals` 的兄弟元素，不在原生矩形內，不用 `overlay-cutout`；換上下位置時要 `scheduleLayout()`。
+- 左側列與橫向列的指示器共用 `appendIndicators`，不要各寫一份。
+- 改完照 `docs/subtabs.md` 的驗收清單實機操作。
+
 ## 主視窗位置與大小（`src-tauri/src/main.rs` 的 `apply_startup_layout`、`window_layout.rs`、`native/window.m`）
 
 修改「螢幕置中／記住上次位置」、`window-state.json` 或主視窗啟動可見性前，先讀 `docs/window-placement.md`。重點：

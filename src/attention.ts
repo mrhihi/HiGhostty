@@ -20,6 +20,8 @@ export type Alert = {
 export type AttentionState = ReadonlyMap<string, Alert>;
 
 const RANK: Record<AlertSource, number> = { signal: 1, prompt: 2, agent: 3 };
+// Higher is more reliable (agent > prompt > signal).
+export const alertRank = (alert: Alert) => RANK[alert.source];
 
 export const emptyAttention: AttentionState = new Map();
 
