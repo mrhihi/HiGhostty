@@ -1993,7 +1993,20 @@ async function newSurface(path: string, source?: string, direction?: number, opt
   await updateLayout();
   if (foreground) await native({ op: "focus", id: result.id });
   syncOutlines();
+  // 「載入 shell」：等 shell 到提示字元才送命令，建立時就送會在 shell 啟動途中被丟掉。不等它，避免卡住開頁籤與還原。
+  if (command?.trim() && commandInShell && !tmuxSession) void typeWhenShellReady(result.id, command.trim());
   return { surface: result.id, tab: tabFor(result.id)?.id };
+}
+const SHELL_READY_LIMIT_MS = 10_000;
+async function typeWhenShellReady(id: string, command: string) {
+  try {
+    await awaitNewShell(id, SHELL_READY_LIMIT_MS);
+    // 逾時仍照送（與原本一樣打進終端機）；終端機已關閉或已結束就不送。
+    const surface = surfaces.get(id);
+    if (!surface || surface.exited) return;
+    await native({ op: "insert-text", id, text: command });
+    await native({ op: "key", id, key: "enter" });
+  } catch {}
 }
 // ⌘⇧T: another terminal in the same directory, shown one level under the root tab.
 async function duplicateTab(tab: Tab, cwd: string) {

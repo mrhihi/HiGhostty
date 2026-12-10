@@ -1079,6 +1079,7 @@ char *hg_command(void *windowPointer,const char *labelString,const char *resourc
             NSString *command=req[@"command"];
             BOOL commandInShell=[req[@"commandInShell"] boolValue]&&command.length;
             options.platform_tag=GHOSTTY_PLATFORM_MACOS;options.platform.macos.nsview=(__bridge void *)view;options.userdata=(__bridge void *)view;options.working_directory=path.UTF8String;options.scale_factor=window.backingScaleFactor;
+            // commandInShell：只開 shell，命令由前端等 shell 就緒後再送（建立時就送會在 shell 啟動前被丟掉）。
             if(command.length&&!commandInShell)options.command=command.UTF8String;
             // 環境變數（HIGHOSTTY_*）：libghostty 會複製字串，所以呼叫期間有效即可。
             NSDictionary *env=[req[@"env"] isKindOfClass:NSDictionary.class]?req[@"env"]:nil;
@@ -1090,7 +1091,6 @@ char *hg_command(void *windowPointer,const char *labelString,const char *resourc
             view.wantsLayer=YES;view.layer.backgroundColor=[backgroundColor() colorWithAlphaComponent:numberConfig("background-opacity",1)].CGColor;
             if(!view.surface){[view removeFromSuperview];[surfaces removeObjectForKey:identifier];result=@{@"error":@"建立原生 Ghostty surface 失敗"};}else{
                 [view syncSize];
-                if(commandInShell){NSString *input=[command stringByAppendingString:@"\r"];ghostty_surface_text(view.surface,input.UTF8String,[input lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);}
                 result=@{@"id":identifier,@"cwd":path};
             }
         }else if([op isEqualToString:@"layout"]){
