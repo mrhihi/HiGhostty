@@ -7,7 +7,7 @@ import { parseStartupArgs, findFavoriteByQuery, tabArgument } from "./startup";
 import { t } from "./i18n";
 import { initI18n, onLocaleChange } from "./i18n-runtime";
 import { createLanguageSection, renderLocaleEditor } from "./language-settings";
-import { createLaunchToolsSection, launchTools, loadLaunchTools } from "./launch-settings";
+import { createLaunchToolsSection, launchEntries, launchTools, loadLaunchTools } from "./launch-settings";
 import {
   leaves,
   split,
@@ -48,7 +48,7 @@ import { initTodoDrop } from "./todo-drop";
 import { initUsageBar } from "./usage-bar";
 import { enableRowDrag } from "./row-drag";
 import { aiToolIcons, icons } from "./icons";
-import { AI_TOOLS, composeLaunch, joinCommand, parseLaunch, presetCommand, resolveIcon, presetLabel, splitCommand, supportsCopyOnSelect, type Launch } from "./launch";
+import { AI_TOOLS, composeLaunch, joinCommand, parseLaunch, resolveIcon, splitCommand, supportsCopyOnSelect, type Launch } from "./launch";
 import { closeAll, onGroupRemoved, openPanel, popDetail, pushDetail, replaceDetail, togglePanel, type Detail, type DrawerState, type Panel } from "./drawer";
 import { agentState, ANSWER_LOCK_MS, attachScreen, badgeText, clear, clearSource, busyStep, emptyAttention, idleStep, menuAnswerable, menuKeys, promptIdentity, promptKey, prune, raise, recognizePrompt, sameMenu, snapshot, sorted, titleSpinnerStopped, unreadCount, type AgentState, type AlertSource, type AttentionState, type BusyTrack, type IdleTrack } from "./attention";
 import { buildRules, formatRuleError, type CompiledRules, type Prompt } from "./prompt-rules";
@@ -157,6 +157,7 @@ const filesPanel = initFilesPanel({
   home: () => homePath,
   displayPath,
   openTerminal: async (path) => { await newSurface(path); },
+  launch: async (path, command) => { await launchIn(path, command, active ? tabLaunchOptions(active) : {}); },
   previewFile: (path) => { if (active) showPreview(active, path).catch(notify); },
   followPreview: (path) => { if (active) followPreview(active, path); },
   hasPreview: () => !!active?.preview,
@@ -1555,16 +1556,14 @@ function favoriteLaunchOptions(item: WorkspaceFavorite) {
 // Presets launch like the source tab: its "load shell" and tmux settings carry over (a tab through
 // `parentId`, a favorite through the options); only the command differs.
 function launchMenuItems(path: string, options: { parentId?: string; favoriteId?: string; commandInShell?: boolean; env?: Env; tmux?: boolean; tmuxHideStatus?: boolean } = {}): MenuEntry[] {
-  const { presets, openers } = launchTools();
-  const items: MenuEntry[] = [];
-  for (const preset of presets) {
-    const command = presetCommand(preset);
-    if (command) items.push({ text: t("launch.menu.newTabWith", { name: presetLabel(preset) }), action: () => newSurface(path, undefined, undefined, { command, commandInShell: options.commandInShell, env: options.env, parentId: options.parentId, favoriteId: options.favoriteId, tmux: options.tmux, tmuxHideStatus: options.tmuxHideStatus }) });
-  }
+  const { presets, openers } = launchEntries(path, { isDir: true, run: (command) => launchIn(path, command, options) });
+  const items: MenuEntry[] = [...presets];
   if (items.length) items.push({ item: "Separator" });
-  items.push({ text: t("launch.menu.reveal"), action: () => native({ op: "files-reveal", paths: [path] }) });
-  for (const opener of openers) items.push({ text: t("launch.menu.openWith", { name: opener.name }), action: () => invoke("open_with_app", { path, app: opener.app }) });
+  items.push({ text: t("launch.menu.reveal"), action: () => native({ op: "files-reveal", paths: [path] }) }, ...openers);
   return items;
+}
+function launchIn(path: string, command: string, options: { parentId?: string; favoriteId?: string; commandInShell?: boolean; env?: Env; tmux?: boolean; tmuxHideStatus?: boolean } = {}) {
+  return newSurface(path, undefined, undefined, { command, commandInShell: options.commandInShell, env: options.env, parentId: options.parentId, favoriteId: options.favoriteId, tmux: options.tmux, tmuxHideStatus: options.tmuxHideStatus });
 }
 async function popupMenu(items: MenuEntry[]) {
   try {
@@ -3174,6 +3173,7 @@ async function start() {
       const tab = tabs.find((item) => item.id === payload.tab);
       if (!tab) return;
       if (payload.op === "open-terminal" && payload.path) await newSurface(payload.path);
+      else if (payload.op === "launch" && payload.path && payload.command) await launchIn(payload.path, payload.command, tabLaunchOptions(tab));
       else if (payload.op === "edit" && payload.directory) { await activate(tab); await newSurface(payload.directory, tab.focused, 0, { command: payload.command, commandInShell: true }); }
       else if (payload.op === "insert" && payload.text) await native({ op: "insert-text", id: tab.focused, text: payload.text });
       else if (payload.op === "preview" && payload.path) {

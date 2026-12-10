@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initFilesPanel } from "./files-panel";
+import { loadLaunchTools } from "./launch-settings";
 import type { FilesState } from "./files";
 import { icons } from "./icons";
 import { applyI18n, initI18n } from "./i18n-runtime";
@@ -26,6 +27,9 @@ async function main() {
     setTimeout(() => notice.classList.remove("show"), 7000);
   };
   let cwd = init.cwd;
+  // Menus read the launch presets synchronously; reload on focus in case settings changed them.
+  await loadLaunchTools();
+  window.addEventListener("focus", () => { loadLaunchTools().catch(() => {}); });
   const tab: { files: FilesState; preview?: PreviewState } = {
     files: { ...init.files, open: true, detached: undefined },
     preview: previewFromGroups(init.preview),
@@ -56,6 +60,7 @@ async function main() {
     home: () => init.home,
     displayPath: (path) => init.home && (path === init.home || path.startsWith(init.home + "/")) ? "~" + path.slice(init.home.length) : path,
     openTerminal: async (path) => { await send("files-request", { op: "open-terminal", path }); },
+    launch: async (path, command) => { await send("files-request", { op: "launch", path, command }); },
     editInTerminal: async (directory, command) => { await send("files-request", { op: "edit", directory, command }); },
     // Explicit open goes back to the terminal window, which sends it here or to the preview window.
     previewFile: (path) => { send("files-request", { op: "preview", path }); },

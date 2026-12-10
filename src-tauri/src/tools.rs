@@ -40,8 +40,8 @@ pub async fn open_with_app(path: String, app: String) -> Result<(), String> {
     if !valid_app(&app) {
         return Err("應用程式名稱無效".into());
     }
-    if !Path::new(&path).is_dir() {
-        return Err(format!("目錄不存在：{path}"));
+    if !Path::new(&path).exists() {
+        return Err(format!("路徑不存在：{path}"));
     }
     tauri::async_runtime::spawn_blocking(move || {
         let out = Command::new("open").arg("-a").arg(app.trim()).arg("--").arg(&path).output().map_err(err)?;

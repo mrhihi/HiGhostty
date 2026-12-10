@@ -2,6 +2,7 @@
 // lives in files.ts; this module owns the DOM and talks to the native layer.
 import { invoke } from "@tauri-apps/api/core";
 import { popupMenu } from "./context-menu";
+import { launchEntries } from "./launch-settings";
 import { t } from "./i18n";
 import { previewHalfShown } from "./preview";
 import { applyI18n, onLocaleChange } from "./i18n-runtime";
@@ -53,6 +54,8 @@ export type FilesHost = {
   home(): string;
   displayPath(path: string): string;
   openTerminal(path: string): Promise<void>;
+  // Runs a launch preset's command in a new tab at this folder (child of the active tab's group).
+  launch(path: string, command: string): Promise<void>;
   editInTerminal(directory: string, command: string): Promise<void>;
   previewFile(path: string): void;
   // Swaps the tab's preview pane to this file, opening the pane when there is none.
@@ -730,6 +733,12 @@ export function initFilesPanel(host: FilesHost) {
   // ---- Context menu (native NSMenu, so it never hides behind a terminal) ----
   const popup = (items: MenuEntry[]) => popupMenu({ items });
   const act = (fn: () => unknown) => () => { Promise.resolve().then(fn).catch((error) => status(String(error))); };
+  // Launch presets (folders) and "Open with <App>" from settings, as in the tab menu.
+  const launchItems = (path: string, isDir: boolean): MenuEntry[] => {
+    const { presets, openers } = launchEntries(path, { isDir, run: (command) => host.launch(path, command) });
+    const items = [...presets, ...openers].map((item) => ({ text: item.text, action: act(item.action) }));
+    return items.length ? [{ item: "Separator" as const }, ...items] : [];
+  };
   // targets: the selection, or a single row from a side column.
   async function itemMenu(entry: FileEntry, targets = selectedEntries()) {
     const paths = targets.map((target) => target.path);
@@ -753,6 +762,7 @@ export function initFilesPanel(host: FilesHost) {
       ...(entry.is_dir && !many ? [{ text: t("files.menu.openTerminalNewTab"), action: act(() => host.openTerminal(entry.path)) }] : []),
       { text: t("files.menu.insertPath"), action: act(() => host.insertIntoTerminal(paths.map(shellQuote).join(" ") + " ")) },
       { text: t("files.menu.copyPath"), action: act(() => host.native({ op: "files-pasteboard-text", text: paths.join("\n") })) },
+      ...(many ? [] : launchItems(entry.path, entry.is_dir)),
       sep,
       { text: t("files.menu.cut"), action: act(() => copy(true, paths)) },
       { text: t("files.menu.copy"), action: act(() => copy(false, paths)) },
@@ -777,6 +787,8 @@ export function initFilesPanel(host: FilesHost) {
       { item: "Separator" },
       { text: t("files.menu.openTerminalNewTab"), action: act(() => host.openTerminal(dir)) },
       { text: t("files.menu.openInFinder"), action: act(() => host.native({ op: "files-open", paths: [dir] })) },
+      ...launchItems(dir, true),
+      { item: "Separator" },
       { text: t("files.menu.refresh"), action: act(load) },
     ]);
   }

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n";
-import { AI_TOOLS, DEFAULT_TOOLS, ICON_NONE, applyModels, builtinModels, normalizeTools, validIconText, parseModelList, validApp, validModel, type LaunchTools } from "./launch";
+import { AI_TOOLS, DEFAULT_TOOLS, ICON_NONE, applyModels, builtinModels, normalizeTools, validIconText, parseModelList, presetCommand, presetLabel, validApp, validModel, type LaunchTools } from "./launch";
 
 // The menus read this cache synchronously (a native menu must not wait on I/O); it is refreshed
 // on start, on window focus (another window may have edited it) and after every edit here.
@@ -9,6 +9,18 @@ export const launchTools = () => tools;
 export async function loadLaunchTools() {
   tools = normalizeTools((await invoke<unknown>("load_launch_tools").catch(() => null)) ?? undefined);
   applyModels(tools.models);
+}
+// Menu entries shared by the tab, favorite and files-panel menus: launch presets (folders only;
+// `run` opens the new tab) and "Open with <App>" (folders and files).
+type LaunchEntry = { text: string; action: () => unknown };
+export function launchEntries(path: string, options: { isDir: boolean; run: (command: string) => unknown }): { presets: LaunchEntry[]; openers: LaunchEntry[] } {
+  const presets: LaunchEntry[] = [];
+  if (options.isDir) for (const preset of tools.presets) {
+    const command = presetCommand(preset);
+    if (command) presets.push({ text: t("launch.menu.newTabWith", { name: presetLabel(preset) }), action: () => options.run(command) });
+  }
+  const openers = tools.openers.map((opener) => ({ text: t("launch.menu.openWith", { name: opener.name }), action: () => invoke("open_with_app", { path, app: opener.app }) }));
+  return { presets, openers };
 }
 const persist = () => invoke("save_launch_tools", { tools });
 

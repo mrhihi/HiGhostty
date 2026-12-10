@@ -81,8 +81,8 @@
 - 一律經 `src/context-menu.ts` 的 `popupMenu`（邏輯在 `src/native-menu.ts`），不要直接呼叫 `Menu.new`／`popup`／`close`。
   - 原因：Tauri 的 popup 在選單開著的整段期間持有 webview resources table 的鎖，主執行緒則在選單的 tracking loop 裡繼續處理網頁 IPC。這時任何要拿這把鎖的 IPC（`Menu.new`、`close`）都會讓主執行緒永遠卡住，整個 App 凍結。
   - 所以選單開著時忽略新的右鍵；舊選單在下一次 popup 開頭才 close，不用計時器。
-- 項目上：打開、打開方式（預設 App 列第一）、在終端機中編輯、Quick Look、在新頁籤開啟終端機、插入路徑到終端機、拷貝路徑、剪下／拷貝／貼上／複製一份／重新命名、新增資料夾／檔案、在 Finder 中顯示、丟到垃圾桶。
-- 空白處：新增資料夾、新增檔案、貼上、在新頁籤開啟終端機、在 Finder 中打開、重新整理。
+- 項目上：打開、打開方式（預設 App 列第一）、在終端機中編輯、Quick Look、在新頁籤開啟終端機、插入路徑到終端機、拷貝路徑、啟動組與「用 X 開啟」（單選；檔案只有後者，見 `docs/launch-presets.md`）、剪下／拷貝／貼上／複製一份／重新命名、新增資料夾／檔案、在 Finder 中顯示、丟到垃圾桶。
+- 空白處：新增資料夾、新增檔案、貼上、在新頁籤開啟終端機、在 Finder 中打開、啟動組與「用 X 開啟」、重新整理。
 
 **在終端機中編輯**：在目前頁籤向右分割，執行 `sh -c '${EDITOR:-vi} "$1"' sh '<path>'`。
 - 用 `commandInShell` 先載入使用者 shell，讓 rc 裡設定的 `EDITOR` 生效。
