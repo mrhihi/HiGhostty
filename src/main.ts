@@ -55,7 +55,7 @@ import { buildRules, formatRuleError, type CompiledRules, type Prompt } from "./
 import builtinRules from "./prompt-rules.json?raw";
 import { formatEnv, normalizeEnv, parseEnv, sameEnv, type Env } from "./tab-env";
 import { newSessionName, restorable, tmuxCommand, validSession, withProgramDir, withProgramPath } from "./tmux";
-import { absentReply, agentCommand, agentInShell, alertInput, authorize, claimFor, commandLine, confirmedState, keysProblem, promptProblem, PROMPT_STALL_MS, shellPromptReady, startReady, commandProblem, errReply, findMatch, isShellName, usage, validKey, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, snippetInput, statusText, tailLines, waitLimit, waitSatisfied, WAIT_STATES, type Claim, type ControlMode, type Parsed, type Reply } from "./control";
+import { absentReply, agentCommand, agentInShell, alertInput, authorize, claimFor, favoriteInput, sameFavorite, commandLine, confirmedState, keysProblem, promptProblem, PROMPT_STALL_MS, shellPromptReady, startReady, commandProblem, errReply, findMatch, isShellName, usage, validKey, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, snippetInput, statusText, tailLines, waitLimit, waitSatisfied, WAIT_STATES, type Claim, type ControlMode, type Parsed, type Reply } from "./control";
 import { initTooltips } from "./tooltip";
 import { cycleMember, groupState, lastViewedMember, subTabLabel, type GroupState } from "./subtabs";
 import { renderSubtabBar } from "./subtab-bar";
@@ -2030,6 +2030,16 @@ async function cloneTab(tab: Tab) {
   delete copy.tmuxSessions;
   await createFavoriteCopy(source?.name || tabName(rootOf(tab)), source?.groupId, copy);
 }
+// `ctl favorite add` and `--add-favorite`: an identical favorite (same directory, name and group) is reused.
+async function addDirectoryFavorite(directory: string, itemName: string, groupId: string | undefined) {
+  const same = sameFavorite(favorites, directory, itemName, groupId);
+  if (same) return { item: same, created: false };
+  const item: WorkspaceFavorite = { id: crypto.randomUUID(), kind: "tab", name: itemName, tab: { paths: [directory], tree: { kind: "leaf", id: "0" }, focused: 0 }, groupId };
+  // A stale revision (another window saved first) reloads the list; one retry is enough.
+  await persistFavorites([...favorites, item]).catch(() => persistFavorites([...favorites, item]));
+  renderFavorites(); renderTabs(); renderDrawer();
+  return { item, created: true };
+}
 async function createFavoriteCopy(name: string, groupId: string | undefined, tab: SavedTab) {
   const id = crypto.randomUUID();
   await persistFavorites([...favorites, { id, kind: "tab", name: nextCopyName(name, favorites.map((item) => item.name)), tab: { ...tab, title: undefined }, groupId }]);
@@ -3191,7 +3201,7 @@ async function start() {
   homePath = await invoke<string>("home");
   await loadPromptRules();
   await restoreSession();
-  // Launch arguments (--tab / --dir) open after the restored session, or arrive later from a second `highostty --tab`.
+  // Launch arguments (--tab / --dir / --add-favorite) open after the restored session, or arrive later from a second `highostty --tab`.
   const openStartup = async (argv: string[]) => {
     const startup = parseStartupArgs(argv);
     for (const query of startup.tabs) {
@@ -3201,6 +3211,15 @@ async function start() {
     }
     for (const path of startup.dirs) {
       try { await newSurface(await invoke<string>("resolve_path", { path })); } catch (error) { notify(t("app.skipFolder", { path, error: String(error) })); }
+    }
+    for (const add of startup.favorites) {
+      const folder = add.group === undefined ? undefined : findFavoriteByQuery(folders, add.group);
+      if (add.group !== undefined && !folder) { notify(t("app.startupNoGroup", { name: add.group })); continue; }
+      try {
+        const directory = await invoke<string>("resolve_path", { path: add.dir });
+        const { item } = await addDirectoryFavorite(directory, add.name?.trim() || name(directory), folder?.id);
+        await openFavorite(item);
+      } catch (error) { notify(t("app.skipFolder", { path: add.dir, error: String(error) })); }
     }
   };
   await openStartup(await invoke<string[]>("take_startup_args"));
@@ -3507,6 +3526,19 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
       // A stale revision (another window saved first) refreshes the list; one retry is enough.
       const saved = await snippets.store.save(made.input).catch(() => snippets.store.save(made.input));
       return okReply({ id: saved.id, name: saved.name, scope: saved.scope, created: true });
+    }
+    case "favorite add": {
+      const made = favoriteInput(flags);
+      if (!made.ok) return made.reply;
+      const base = (ctx.caller && surfaces.get(ctx.caller)?.cwd) || homePath || undefined;
+      let directory: string;
+      try { directory = await invoke<string>("resolve_path", { path: args.dir, base }); } catch (error) { return errReply("bad_args", `${args.dir}：${String(error)}`); }
+      const folder = made.input.group === undefined ? undefined : findFavoriteByQuery(folders, made.input.group);
+      if (made.input.group !== undefined && !folder) return errReply("bad_args", `找不到群組「${made.input.group}」；可用：${folders.map((item) => item.name).join("、") || "（沒有群組）"}`);
+      const result = (item: WorkspaceFavorite, created: boolean) => okReply({ id: item.id, name: item.name, group: folder?.name ?? null, path: directory, created });
+      const itemName = made.input.name ?? name(directory);
+      const added = await addDirectoryFavorite(directory, itemName, folder?.id);
+      return result(added.item, added.created);
     }
     case "tab new": {
       const line = rest.length ? commandLine(rest) : "";

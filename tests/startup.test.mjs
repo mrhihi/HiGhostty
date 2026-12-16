@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { parseStartupArgs, findFavoriteByQuery, tabArgument } from "../src/startup.ts";
 
 test("parses repeatable --tab and --dir in both forms", () => {
-  assert.deepEqual(parseStartupArgs(["--tab", "api", "--dir=/tmp", "--tab=web", "--other", "--dir"]), { tabs: ["api", "web"], dirs: ["/tmp"] });
+  assert.deepEqual(parseStartupArgs(["--tab", "api", "--dir=/tmp", "--tab=web", "--other", "--dir"]), { tabs: ["api", "web"], dirs: ["/tmp"], favorites: [] });
+});
+
+test("--favorite-name and --favorite-group apply to the --add-favorite before them", () => {
+  assert.deepEqual(parseStartupArgs(["--favorite-name", "lost", "--add-favorite", "/a", "--favorite-name=A", "--favorite-group", "Work", "--add-favorite=/b", "--tab", "x"]).favorites,
+    [{ dir: "/a", name: "A", group: "Work" }, { dir: "/b" }]);
 });
 
 test("favorite lookup prefers id, then exact name, then case-insensitive name", () => {

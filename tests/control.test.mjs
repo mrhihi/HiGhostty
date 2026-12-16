@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { OPS, AGENT_KINDS, MAX_KEYS, MAX_PROMPT_CHARS, absentReply, agentCommand, agentInShell, confirmedState, keysProblem, promptProblem, startReady, ALERT_LIMITS, SNIPPET_LIMITS, STATUS_MAX_CHARS, alertInput, snippetInput, statusText, DEFAULT_WAIT_MS, KEY_NAMES, MAX_COMMAND_CHARS, commandLine, commandProblem, isShellName, shellPromptReady, shellQuote, validKey, MAX_WAIT_MS, authorize, claimFor, errReply, findMatch, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, tailLines, usage, waitLimit, waitSatisfied } from "../src/control.ts";
+import { OPS, AGENT_KINDS, MAX_KEYS, MAX_PROMPT_CHARS, absentReply, agentCommand, agentInShell, confirmedState, keysProblem, promptProblem, startReady, ALERT_LIMITS, SNIPPET_LIMITS, STATUS_MAX_CHARS, alertInput, snippetInput, favoriteInput, sameFavorite, FAVORITE_NAME_MAX, statusText, DEFAULT_WAIT_MS, KEY_NAMES, MAX_COMMAND_CHARS, commandLine, commandProblem, isShellName, shellPromptReady, shellQuote, validKey, MAX_WAIT_MS, authorize, claimFor, errReply, findMatch, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, tailLines, usage, waitLimit, waitSatisfied } from "../src/control.ts";
 
 const parse = (...argv) => parseArgv(argv);
 
@@ -252,6 +252,43 @@ test("snippetInput: scope defaults to the caller's directory; never auto-runs", 
   assert.equal("run" in make({ name: "n", text: "t" }).input, false);
 });
 
+test("favorite add parses dir, --name, --group and needs full mode", () => {
+  const { parsed } = parse("favorite", "add", "../proj", "--name", "專案", "--group", "工作");
+  assert.equal(parsed.op.name, "favorite add");
+  assert.deepEqual(parsed.args, { dir: "../proj" });
+  assert.equal(parsed.flags.name, "專案");
+  assert.equal(parsed.flags.group, "工作");
+  assert.equal(authorize("readonly", parsed.op).error.code, "forbidden");
+  assert.equal(authorize("full", parsed.op), null);
+  assert.equal(parse("favorite", "add").reply.error.code, "bad_args");
+});
+
+test("favoriteInput: optional single-line name and non-empty group", () => {
+  assert.deepEqual(favoriteInput({}).input, { name: undefined, group: undefined });
+  assert.deepEqual(favoriteInput({ name: " 專案 ", group: " 工作 " }).input, { name: "專案", group: "工作" });
+  assert.equal(favoriteInput({ name: "  " }).reply.error.code, "bad_args");
+  assert.equal(favoriteInput({ name: "a\nb" }).ok, false);
+  assert.equal(favoriteInput({ name: "x".repeat(FAVORITE_NAME_MAX) }).ok, true);
+  assert.equal(favoriteInput({ name: "x".repeat(FAVORITE_NAME_MAX + 1) }).ok, false);
+  assert.equal(favoriteInput({ group: "" }).reply.error.code, "bad_args");
+});
+
+test("sameFavorite: same single path, same name, same group", () => {
+  const tab = (...paths) => ({ paths });
+  const items = [
+    { id: "a", name: "proj", tab: tab("/p") },
+    { id: "b", name: "proj", groupId: "g1", tab: tab("/p") },
+    { id: "c", name: "split", tab: tab("/s", "/t") },
+  ];
+  assert.equal(sameFavorite(items, "/p", "proj", undefined).id, "a");
+  assert.equal(sameFavorite(items, "/p", "proj", "g1").id, "b");
+  assert.equal(sameFavorite([{ id: "d", name: "proj", groupId: "", tab: tab("/p") }], "/p", "proj", undefined).id, "d");
+  assert.equal(sameFavorite(items, "/p", "other", undefined), undefined);
+  assert.equal(sameFavorite(items, "/q", "proj", undefined), undefined);
+  assert.equal(sameFavorite(items, "/p", "proj", "g2"), undefined);
+  assert.equal(sameFavorite(items, "/s", "split", undefined), undefined);
+});
+
 test("Phase 6 commands parse and need full mode", () => {
   const start = parse("agent", "start", "claude", "--cwd", "/tmp/x", "--timeout", "60000", "--", "--model", "opus");
   assert.deepEqual(start.parsed.args, { kind: "claude" });
@@ -358,7 +395,7 @@ test("the skill's write examples are the ones that need full mode", () => {
   const needsFull = (argv) => parseArgv(argv).parsed.op.write;
   for (const argv of examples) {
     const name = parseArgv(argv).parsed.op.name;
-    if (["tab new", "surface run", "surface key", "files reveal", "files quicklook", "snippet add", "agent start", "agent prompt", "agent keys"].includes(name)) assert.equal(needsFull(argv), true, name);
+    if (["tab new", "surface run", "surface key", "files reveal", "files quicklook", "snippet add", "favorite add", "agent start", "agent prompt", "agent keys"].includes(name)) assert.equal(needsFull(argv), true, name);
     if (["alert raise", "alert clear", "tab status", "surface read", "surface wait", "tab list", "agent list", "window list", "whoami"].includes(name)) assert.equal(needsFull(argv), false, name);
   }
 });

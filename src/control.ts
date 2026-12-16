@@ -61,6 +61,7 @@ export const OPS: OpSpec[] = [
   { name: "files reveal", write: true, variadic: "path", summary: "在 Finder 顯示檔案（會把 Finder 帶到前景）；相對路徑以呼叫者的目錄為準" },
   { name: "files quicklook", write: true, variadic: "path", summary: "用 Quick Look 預覽檔案給使用者看（會取得視窗的鍵盤焦點，使用者按空白鍵或 Esc 關閉）" },
   { name: "snippet add", write: true, flags: { name: "string", text: "string", scope: "string", keyword: "list" }, summary: "新增指令片段到 ⌘⇧P 面板：--name、--text 必填；--scope global、cwd（呼叫者目前的目錄，預設）或絕對目錄。片段不會自動執行，由使用者在面板選取" },
+  { name: "favorite add", write: true, args: ["dir"], flags: { name: "string", group: "string" }, summary: "把目錄加入收藏（不開頁籤）：相對路徑以呼叫者的目錄為準；--name 預設為目錄名稱；--group 填群組名稱或 id，沒填放在未分組。同群組已有同名、同目錄的收藏時不重複新增" },
   { name: "agent start", write: true, args: ["kind"], flags: { cwd: "string", focus: "boolean", tab: "string", "new-session": "boolean" }, rest: true, summary: `啟動 agent（${AGENT_KINDS.join("、")}）。沒有 --tab 時開新頁籤（預設背景）。--tab 且該頁籤沒有 agent、shell 在提示字元時，在該頁籤聚焦的終端機執行。--new-session 必須搭配 --tab，以該頁籤的「以新 Shell 開新頁籤」開純 shell 再執行（不繼承啟動命令、tmux、環境變數）。等就緒後回傳 surface id；-- 後是傳給 agent 的參數；用 --timeout 限時（預設 30 秒）` },
   { name: "agent prompt", write: true, scope: "surface", args: ["id", "text"], flags: { wait: "boolean" }, summary: "對終端機裡的 agent 送出一段 prompt 並按 Enter。agent 正在等人回答（blocked）時回 agent_blocked、什麼都不送；不能對自己送。--wait 等這一輪結束（先觀察到 working 或 blocked，5 秒內沒有回 agent_prompt_stalled），搭配 --timeout" },
   { name: "agent keys", write: true, scope: "surface", args: ["id"], variadic: "key", summary: `對 agent 送出按鍵（依序）：${KEY_HINT}；先全部驗證才送。不能對自己送` },
@@ -291,6 +292,22 @@ export function snippetInput(flags: Parsed["flags"], cwd: string | undefined): {
   const keywords = (Array.isArray(flags.keyword) ? flags.keyword : []).map((word) => word.trim()).filter(Boolean);
   if (keywords.length > SNIPPET_LIMITS.keywords || keywords.some((word) => word.length > SNIPPET_LIMITS.keyword || /\s/.test(word))) return bad(`--keyword 最多 ${SNIPPET_LIMITS.keywords} 個，每個不含空白、最多 ${SNIPPET_LIMITS.keyword} 字`);
   return { ok: true, input: { name, text, scope, keywords: keywords.length ? keywords.join(" ") : undefined } };
+}
+
+// `favorite add`. The default name (the directory's basename) is filled in once the path is resolved.
+export const FAVORITE_NAME_MAX = 100;
+export type FavoriteInput = { name?: string; group?: string };
+export function favoriteInput(flags: Parsed["flags"]): { ok: true; input: FavoriteInput } | { ok: false; reply: Reply } {
+  const bad = (message: string) => ({ ok: false as const, reply: errReply("bad_args", message) });
+  const name = typeof flags.name === "string" ? flags.name.trim() : undefined;
+  const group = typeof flags.group === "string" ? flags.group.trim() : undefined;
+  if (name !== undefined && (!name || name.length > FAVORITE_NAME_MAX || /[\r\n]/.test(name))) return bad(`--name 必須是單行，最多 ${FAVORITE_NAME_MAX} 字`);
+  if (group === "") return bad("--group 不可空白");
+  return { ok: true, input: { name, group } };
+}
+// An existing favorite that is exactly this directory with this name in this group (no groupId = ungrouped).
+export function sameFavorite<T extends { name: string; groupId?: string; tab: { paths: string[] } }>(favorites: T[], dir: string, name: string, groupId: string | undefined): T | undefined {
+  return favorites.find((item) => item.name === name && (item.groupId || "") === (groupId || "") && item.tab.paths.length === 1 && item.tab.paths[0] === dir);
 }
 
 // `agent start <kind> -- args…`: the shell line that launches it (each word quoted).

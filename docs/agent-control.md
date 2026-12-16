@@ -50,6 +50,7 @@
 | `files quicklook <path…>` | caller | 用 Quick Look 預覽給使用者看，走現有的 `files-quicklook` op；會取得呼叫者所在視窗的鍵盤焦點，使用者按空白鍵或 Esc 關閉。終端機顯示不了圖片、PDF 時特別有用 |
 | `preview window <path>` | caller | 把檔案加到獨立預覽視窗的新頁籤（所有彈出的檔案共用一個視窗，可合併最多 3 格；自動更新、同一個檔案只開一個頁籤、不搶焦點）；可能多出視窗，所以需要完整模式。詳見 `docs/preview.md` |
 | `snippet add --name N --text T [--scope global\|cwd\|絕對目錄] [--keyword K…]` | caller | 新增指令片段到 ⌘⇧P 面板。預設 scope 是呼叫者目前的目錄；同名、同 scope、同內容已存在時不重複新增（`created:false`）。**不提供 `--run`**：agent 新增的片段不會自動執行，由使用者在面板選取、確認後才送進終端機 |
+| `favorite add <dir> [--name N] [--group G]` | caller | 把目錄加入收藏，不開頁籤。相對路徑以呼叫者的目錄為準（經 `resolve_path`，不是目錄回 `bad_args`）；`--name` 預設為目錄名稱（單行、最多 100 字）；`--group` 填群組名稱或 id（先比 id 再比名稱），找不到回 `bad_args` 並列出可用群組，沒填放在未分組。同群組已有同名、單一路徑相同的收藏時不重複新增（`created:false`）。回傳 `{id, name, group, path, created}`；寫入後其他視窗即時更新 |
 
 | `agent start <kind> [--tab 頁籤] [--new-session] [--cwd 路徑] [--focus] [--timeout ms] [-- 參數…]` | caller | 啟動 agent（claude、codex、gemini、opencode、copilot、aider，名稱即執行檔），參數各自加引號。沒有 `--tab` 時在新頁籤（預設背景）啟動。`--tab` 用該頁籤聚焦中的終端機（同一個視窗）：沒有 agent 且 shell 在提示字元就把命令送進去（明確的 `--cwd` 會先 `cd`）；已有 agent 或 shell 忙碌回 `busy`、不送輸入；不能對自己所在的終端機送。`--new-session` 必須搭配 `--tab`，走頁籤選單「以新 Shell 開新頁籤」（`shell: true`、掛在來源頁籤下，不繼承啟動命令、tmux、環境變數），shell 到提示字元後再送命令。等到偵測到 agent、畫面兩次輪詢不變且為 idle 或 blocked 才回傳 `{surface, tab, window, agent, state, ready}`，`--tab` 時多 `started`：`shell` 或 `new-shell`（`ready` 為 state 是否 idle；卡在「信任此資料夾？」時 `state:"blocked"`、`ready:false`）。逾時（預設 30 秒，shell 等待與就緒等待共用）回 `timeout`，訊息含 surface id |
 | `agent prompt <id> <text> [--wait] [--timeout ms]` | surface | 對終端機裡的 agent 送出 prompt 並按 Enter（貼上＋真正的 Enter；多行 prompt 靠 bracketed paste 不會提早送出）。**目標是 blocked 時回 `agent_blocked`，什麼都不送**；沒有偵測到 agent 回 `not_found`；不能對自己所在的終端機送。`--wait`：先要看到 working 或 blocked（5 秒內沒有回 `agent_prompt_stalled`），再等狀態穩定（連兩次輪詢）為 idle 或 blocked；逾時回 `timeout`。逾時與 stalled 都**不代表沒送出**，不要重送 |
@@ -106,6 +107,7 @@
 15. `ctl tab status "跑測試 3/5"` 頁籤列出現灰色小字，過長會截斷；`--clear` 清除；結束 app 重開不會保留。
 16. 完整模式：`ctl files reveal ~/Downloads/x.png` Finder 選取該檔；`ctl files quicklook 圖片.png 報表.pdf` 開 Quick Look（可左右翻頁、空白鍵關閉，關閉後鍵盤回到終端機）；不存在的路徑回 `failed`（訊息含路徑）、沒有任何動作。唯讀模式回 `forbidden`。
 17. `ctl snippet add --name "跑測試" --text "npm test"`：⌘⇧P 面板在該目錄下出現；重複執行 `created:false`；選取後送進終端機但**不會**自動 Enter；`--scope global` 全域可見；另一個視窗的面板也即時出現。
+17b. 完整模式：`ctl favorite add .` 收藏面板出現目前目錄（名稱是目錄名稱、未分組）；重複執行回 `created:false`；`--name X --group <群組名>` 出現在該群組，`--group 不存在` 回 `bad_args` 並列出群組；檔案或不存在的路徑回 `bad_args`；另一個視窗的收藏即時更新；之後 `highostty --tab X` 能開啟。唯讀模式回 `forbidden`。
 18. 完整模式：`ctl agent start claude --timeout 60000` 開出背景頁籤，agent 就緒後才回傳；頁籤列多一個頁籤、焦點不變。啟動時若跳出「信任此資料夾」，回 `state:"blocked"`。`ctl agent start rm` 回 `bad_args`。
 18b. 同一個視窗裡一個閒置 shell 頁籤（沒有 agent）：`ctl agent start claude --tab <該頁籤 id> --timeout 60000` 在那個終端機啟動，不另開頁籤，回 `started:"shell"`。該頁籤已有 agent、或前景有其他程式時回 `busy` 且畫面沒有新輸入。對自己所在的終端機回 `bad_args`。
 18c. `ctl agent start claude --tab <頁籤 id> --new-session --timeout 60000`：多一個掛在該頁籤下的純 shell 頁籤（不帶該頁籤的啟動命令、tmux、環境變數），agent 在裡面啟動，焦點不變，回 `started:"new-shell"`。沒有 `--tab` 的 `--new-session` 回 `bad_args`。

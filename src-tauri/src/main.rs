@@ -25,6 +25,8 @@ static FAVORITES_LOCK: Mutex<()> = Mutex::new(());
 static PENDING_OPEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static RESOURCES: OnceLock<PathBuf> = OnceLock::new();
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+/// Launch arguments with `--add-favorite` paths made absolute (see `absolute_favorite_args`).
+static STARTUP_ARGS: OnceLock<Vec<String>> = OnceLock::new();
 extern "C" {
     fn hg_command(
         window: *mut std::ffi::c_void,
@@ -686,14 +688,34 @@ fn open_directories(urls: &[tauri::Url]) -> Vec<String> {
 fn take_pending_open_paths() -> Vec<String> {
     std::mem::take(&mut *PENDING_OPEN.lock().unwrap_or_else(|e| e.into_inner()))
 }
-/// `--tab`/`--dir` launch arguments, handed to the first terminal window that asks (once).
+/// `--tab`/`--dir`/`--add-favorite` launch arguments, handed to the first terminal window that asks (once).
 #[tauri::command]
 fn take_startup_args() -> Vec<String> {
     static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if TAKEN.swap(true, Ordering::SeqCst) {
         return Vec::new();
     }
-    std::env::args().skip(1).collect()
+    STARTUP_ARGS.get().cloned().unwrap_or_default()
+}
+/// `--add-favorite <dir>` is relative to where the command was typed, but a running
+/// instance resolves it elsewhere: make it absolute here. `~` is left to `expand_path`.
+fn absolute_favorite_args(args: &[String], cwd: &Path) -> Vec<String> {
+    let absolute = |value: &str| {
+        if value.is_empty() || value.starts_with('/') || value.starts_with('~') { value.to_string() } else { cwd.join(value).to_string_lossy().into_owned() }
+    };
+    let mut out = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if let Some(value) = arg.strip_prefix("--add-favorite=") {
+            out.push(format!("--add-favorite={}", absolute(value)));
+        } else if arg == "--add-favorite" {
+            out.push(arg.clone());
+            if let Some(value) = iter.next() { out.push(absolute(value)); }
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    out
 }
 /// Data directory before the app (and its AppHandle) exists: what `data_dir` resolves to.
 fn plain_data_dir() -> Option<PathBuf> {
@@ -701,6 +723,23 @@ fn plain_data_dir() -> Option<PathBuf> {
         std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support/net.mrhihi.highostty"))
     })
 }
+/// `highostty --help`.
+const HELP: &str = "\
+用法：highostty [選項]
+  --tab <收藏名稱或ID>  開啟指定收藏頁籤（可重複，也可寫成 --tab=名稱）
+  --dir <目錄>          開啟指定目錄的新頁籤（可重複）
+  --new                 強制開新實例（預設把 --tab/--dir/--add-favorite 轉交給執行中的 HiGhostty）
+  --add-favorite <目錄> 把目錄加入收藏並開啟（可重複；相對路徑以目前目錄為準）
+    --favorite-name <名稱>   套用到前一個 --add-favorite 的收藏名稱（預設為目錄名）
+    --favorite-group <群組>  套用到前一個 --add-favorite 的群組（名稱或 ID，須已存在）
+  --list-tabs           列出所有收藏（名稱與 ID，以 Tab 分隔）
+  -h, --help            顯示這份說明
+
+  highostty ctl <指令>  控制執行中的 HiGhostty（需在 HiGhostty 的終端機內執行）
+  highostty ctl help    列出所有 ctl 指令
+  highostty ctl favorite add <目錄> [--name 名稱] [--group 群組]
+                        在 HiGhostty 終端機內把目錄加入收藏（需要「完整」模式，回 JSON）
+";
 /// `highostty --list-tabs`: one favorite per line, `name<TAB>id`, for use with `--tab`.
 fn list_tabs() -> i32 {
     let Some(path) = plain_data_dir().map(|dir| dir.join("workspace-favorites-v2.json")) else { return 1 };
@@ -738,8 +777,14 @@ fn main() {
     if args.first().map(String::as_str) == Some("ctl") {
         std::process::exit(control::cli(args[1..].to_vec()));
     }
-    // `--tab`/`--dir` go to an already running instance unless `--new` asks for a fresh one.
-    let wants_tabs = args.iter().any(|a| ["--tab", "--dir"].contains(&a.split('=').next().unwrap_or("")));
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{HELP}");
+        return;
+    }
+    // `--tab`/`--dir`/`--add-favorite` go to an already running instance unless `--new` asks for a fresh one.
+    let args = match std::env::current_dir() { Ok(cwd) => absolute_favorite_args(&args, &cwd), Err(_) => args };
+    let _ = STARTUP_ARGS.set(args.clone());
+    let wants_tabs = args.iter().any(|a| ["--tab", "--dir", "--add-favorite"].contains(&a.split('=').next().unwrap_or("")));
     if wants_tabs && !args.iter().any(|a| a == "--new") && control::forward_launch(&args) {
         return;
     }
@@ -907,6 +952,12 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn add_favorite_paths_become_absolute() {
+        let args: Vec<String> = ["--add-favorite", "a", "--add-favorite=/b", "--add-favorite", "~/c", "--dir", "d", "--add-favorite=e"].map(String::from).to_vec();
+        let out = super::absolute_favorite_args(&args, std::path::Path::new("/cwd"));
+        assert_eq!(out, ["--add-favorite", "/cwd/a", "--add-favorite=/b", "--add-favorite", "~/c", "--dir", "d", "--add-favorite=/cwd/e"]);
+    }
     use super::*;
     #[test]
     fn favorite_writes_reject_stale_revisions() {

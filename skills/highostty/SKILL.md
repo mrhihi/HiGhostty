@@ -122,6 +122,15 @@ test "${HIGHOSTTY_ENV:-}" = 1
 
 片段只是加進使用者的 ⌘⇧P 面板，**不會自動執行**，由使用者選取。預設 scope 是目前目錄；沒有要求不要用 `--scope global`。
 
+## 收藏目錄（完整模式，僅在使用者要求時）
+
+```bash
+"$HIGHOSTTY_CLI" ctl favorite add .                                   # 目前目錄，名稱預設為目錄名稱，放在未分組
+"$HIGHOSTTY_CLI" ctl favorite add ~/code/api --name "API" --group "工作"   # --group 填群組名稱或 id
+```
+
+只加進收藏，不開頁籤。同群組已有同名、同目錄的收藏時回 `created:false`；找不到群組回 `bad_args`，訊息列出可用的群組。
+
 ## 啟動與指揮其他 agent（完整模式）
 
 ```bash

@@ -203,6 +203,7 @@
   "app.startArgsCopied": "Copied the launch command",
   "app.startArgsHelp": "Run `highostty` with this argument from a terminal to open this favorite. An instance that is already running is reused; add --new for a new one. `highostty --list-tabs` lists all favorites.",
   "app.startupNoFavorite": "Launch argument --tab: no favorite named or with id \"{name}\"",
+  "app.startupNoGroup": "Launch argument --favorite-group: no group named or with id \"{name}\"; the favorite was not added",
   "app.noTabForPreview": "No tab to put the preview back into",
   "app.answerChanged": "The prompt changed before anything was sent, so nothing was pressed. Check the new one.",
   "app.answerSent": "Sent. Waiting for the screen to change.",
