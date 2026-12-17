@@ -62,6 +62,15 @@ static NSString *keyboardLayoutID(void) {
     CFRelease(source);
     return result;
 }
+// 目前的輸入來源是輸入法（注音、HiIme 等），不是單純的鍵盤配置（ABC 等）。
+static BOOL inputSourceIsInputMethod(void) {
+    TISInputSourceRef source=TISCopyCurrentKeyboardInputSource();
+    if(!source)return NO;
+    CFStringRef type=TISGetInputSourceProperty(source,kTISPropertyInputSourceType);
+    BOOL result=type&&!CFEqual(type,kTISTypeKeyboardLayout);
+    CFRelease(source);
+    return result;
+}
 #ifdef HG_DEBUG_INPUT
 static void inputTrace(NSString *stage,NSEvent *event,NSString *text,BOOL result) {
     // -characters throws for flagsChanged events.
@@ -128,6 +137,7 @@ static NSString *L(NSString *key,NSString *fallback){NSString *v=uiStrings[key];
 @property uint64_t primaryStart;
 @property NSTimeInterval lastPerformKeyEvent;
 @property BOOL hasLastPerformKeyEvent;
+@property BOOL sawCommand; // 這次按鍵期間收到 doCommandBySelector:（輸入法沒吃、交回給 App 的鍵）
 // Area (in this view's coordinates) hidden so the web overlay beneath shows through.
 @property (weak) NSView *dragWeb; // WebView currently receiving a forwarded drag
 @property (copy) NSArray<NSValue *> *cutouts; // overlay holes (disjoint), view coordinates
@@ -357,9 +367,21 @@ static NSView *findWebView(NSView *view); // defined below
     NSMutableArray<NSString *> *previousKeyTexts=activeKeyTexts;
     activeKeyTexts=[NSMutableArray array];
     self.hasLastPerformKeyEvent=NO;
+    self.sawCommand=NO;
     @try {
-        [self interpretKeyEvents:@[translationEvent]];
+        // 與 interpretKeyEvents: 相同的路徑，但取得「輸入法或按鍵綁定有沒有處理」的結果。
+        // 用輸入法時交給它原始事件：⌥ 當 Alt 時 translationEvent 是拿掉 ⌥ 重建的事件，
+        // handleEvent: 不會把它送進輸入法，輸入法也看不到 ⌥（HiIme 用 ⌥數字選建議）。
+        BOOL ime=inputSourceIsInputMethod();
+        BOOL altTranslated=translationEvent!=event;
+        NSTextInputContext *context=self.inputContext;
+        BOOL handled=NO;
+        if(context) handled=[context handleEvent:ime?event:translationEvent];
+        else [self interpretKeyEvents:@[translationEvent]];
         NSArray<NSString *> *texts=[activeKeyTexts copy];
+        // 輸入法沒吃、系統照預設插入 ⌥ 字元（例如 ⌥1 的「¡」）：當作沒有文字，照原本送 Alt＋鍵。
+        BOOL defaultOptionText=ime && altTranslated && texts.count==1 && [texts[0] isEqualToString:(event.characters ?: @"")];
+        if(defaultOptionText) texts=@[];
         HG_INPUT_TRACE(@"interpret",event,texts.lastObject,YES);
         NSString *layoutAfter=keyboardLayoutID();
         if(!markedBefore && ![(layoutBefore ?: @"") isEqualToString:(layoutAfter ?: @"")]) {
@@ -367,7 +389,23 @@ static NSView *findWebView(NSView *view); // defined below
             return;
         }
         [self syncPreedit:markedBefore];
-        if(texts.count) {
+        // 輸入法吃掉按鍵，但沒送出文字、沒組字、也沒交回指令（例如 HiIme 用 ⌥數字、Esc 操作建議浮窗）：
+        // 不送給終端機，否則 shell 會收到 Esc＋數字或 Esc。⌘／⌃ 組合與單純鍵盤配置維持原本流程。
+        if(handled && !texts.count && !defaultOptionText && !self.sawCommand && !markedBefore && !self.hasMarkedText
+           && !(event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl))
+           && inputSourceIsInputMethod()) {
+            HG_INPUT_TRACE(@"ime-consumed",event,nil,YES);
+            return;
+        }
+        if(texts.count && (event.keyCode==kVK_Tab||event.keyCode==kVK_Delete||(ime&&altTranslated))) {
+            // 輸入法在 Tab／Backspace 期間送出文字（例如帶入 AI 建議）：Ghostty 對這兩個鍵會丟掉附帶的文字
+            // （Tab 只送 \t、Backspace 什麼都不送），所以改成直接送文字，不送這個鍵。
+            // ⌥ 當 Alt 的按鍵也一樣：附帶文字會被加上 Esc 前綴（Alt），輸入法送出的文字要原樣送。
+            for(NSString *text in texts) {
+                ghostty_surface_text(_surface,text.UTF8String,[text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+                HG_INPUT_TRACE(@"insert-text-instead-of-key",event,text,YES);
+            }
+        } else if(texts.count) {
             for(NSString *text in texts) [self sendKey:event action:action text:text composing:NO translationFlags:flags];
         } else {
             [self sendKey:event action:action text:ghosttyCharacters(translationEvent) composing:self.hasMarkedText||markedBefore translationFlags:flags];
@@ -518,6 +556,7 @@ static NSView *findWebView(NSView *view); // defined below
     @catch(NSException *exception) { [self reportInputException:exception]; }
 }
 - (void)handleCommand:(SEL)selector {
+    self.sawCommand=YES;
     NSEvent *current=NSApp.currentEvent;
     if(self.hasLastPerformKeyEvent&&current&&self.lastPerformKeyEvent==current.timestamp){
         [NSApp sendEvent:current];

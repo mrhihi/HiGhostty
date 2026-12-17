@@ -9,12 +9,14 @@ NSApp sendEvent → tao TaoWindow sendEvent:（Rust extern "C"）→ NSWindow
   ├─ performKeyEquivalent: → handleKeyEquivalent:   ⌘／⌃ 組合、Ghostty binding
   ├─ keyDown: → handleKeyDown:
   │     activeKeyTexts = []                         開始累積本次按鍵的文字
-  │     interpretKeyEvents:                          交給輸入法
+  │     inputContext handleEvent:                    交給輸入法（同 interpretKeyEvents:，另取得是否處理）
   │        ├─ insertText:  → handleInsertText:      確定的文字 → 加入 activeKeyTexts
   │        ├─ setMarkedText: → handleMarkedText:    組字中（preedit）
   │        └─ doCommandBySelector: → handleCommand: 方向鍵、Enter 等
   │     texts 有內容 → 每段文字各呼叫一次 sendKey(text)
+  │                    （Tab／Backspace 例外：改用 ghostty_surface_text 只送文字）
   │     texts 為空   → sendKey(ghosttyCharacters(event))
+  │                    （輸入法吃掉、沒文字、沒組字、沒交回指令時不送，見規則 6）
   ├─ keyUp:        → sendKey(RELEASE)
   └─ flagsChanged: → handleFlagsChanged:            修飾鍵按下／放開
 ```
@@ -45,6 +47,16 @@ NSApp sendEvent → tao TaoWindow sendEvent:（Rust extern "C"）→ NSWindow
 5. **`activeKeyTexts` 累積流程不要拆掉。**
    - 一次 `interpretKeyEvents:` 可能產生多段 `insertText:`（例如中文輸入法送出整句），每段都要作為該按鍵的 text 交給 `ghostty_surface_key`，Ghostty 才能正確處理 key encoding。
    - `activeKeyTexts` 為 `nil` 時（非按鍵觸發，例如輸入法選字視窗點選），才直接呼叫 `ghostty_surface_text`。
+   - 例外：Tab 與 Backspace。Ghostty 的 key encoder 對 Tab 只送 `\t`、對 Backspace 不送任何東西，附帶的文字會被丟掉（Enter、Esc 則會送出文字）。所以這兩個鍵期間輸入法有送出文字時（例如 HiIme 按 Tab 帶入 AI 建議），改用 `ghostty_surface_text` 直接送文字，不送這個鍵。
+
+6. **輸入法吃掉的按鍵不送給終端機。**
+   - 輸入法可以吃掉按鍵只改自己的狀態，例如 HiIme 用 ⌥數字選建議、Esc 取消建議浮窗。這時沒有文字、沒有組字，也不會呼叫 `doCommandBySelector:`。
+   - 以前這類按鍵仍會照 `ghosttyCharacters` 送出，shell 會收到 Esc＋數字（⌥ 被當 Alt）或 Esc。
+   - 判斷條件：`handleEvent:` 回傳 YES、沒有文字、沒有 `doCommandBySelector:`（`sawCommand`）、按鍵前後都沒組字、沒有 ⌘／⌃，且目前輸入來源是輸入法（不是 ABC 等鍵盤配置）。單純鍵盤配置與 ⌘／⌃ 組合維持原本流程。
+   - 用輸入法時，交給 `handleEvent:` 的是原始事件（含 ⌥），不是拿掉 ⌥ 重建的 translationEvent：重建的事件不會被送進輸入法，輸入法也看不到 ⌥。
+     - 輸入法沒吃、系統照預設插入 ⌥ 字元（例如 ⌥1 的「¡」，等於 `event.characters`）時，當作沒有文字，照原本送 Alt＋鍵。
+     - 輸入法在 ⌥ 當 Alt 的按鍵上送出文字時，用 `ghostty_surface_text` 原樣送出，避免 Ghostty 加上 Esc 前綴。
+     - 代價：用輸入法時，⌥e 這類死鍵會先變成組字，不再是 Alt＋e。單純鍵盤配置（ABC 等）不受影響。
 
 ## 選取與複製時機
 
@@ -81,6 +93,9 @@ NSApp sendEvent → tao TaoWindow sendEvent:（Rust extern "C"）→ NSWindow
 - [ ] 切換輸入法（⌃Space 或 Caps Lock）後繼續輸入正常。
 - [ ] ⌃C、⌃D、⌘C／⌘V、⌘T、⌘⇧T、⌘D 正常（含焦點在分割／分組收藏終端機時 ⌘T）。
 - [ ] 方向鍵、Backspace、Tab、Esc 正常。
+- [ ] 用會在 Tab 送出文字的輸入法（例如 HiIme 帶入 AI 建議）：按 Tab 帶入的文字出現在 shell，且沒有觸發補全；沒有建議時 Tab 仍是補全。
+- [ ] HiIme 有建議時按 ⌥2：浮窗的選取移到第 2 個建議，shell 沒有收到 Esc＋2；按 Esc 取消建議，shell 沒有收到 Esc。沒有建議時 ⌥數字、Esc 照常送給 shell。
+- [ ] 用輸入法（注音、HiIme）時，F 鍵、方向鍵、Enter、⌃C、⌃D 仍正常送給 shell。
 - [ ] 剪貼簿先放 AAA：選取 BBB 後剪貼簿仍是 AAA；按 Esc 清除選取後仍是 AAA；點空白處或直接打字取消選取後變 BBB。
 - [ ] log 中字母 `interpret` 為 `sentChars=1`，且有修飾鍵紀錄。
 - [ ] `~/Library/Logs/DiagnosticReports` 沒有新增 `highostty-*.ips`。
