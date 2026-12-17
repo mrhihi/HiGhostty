@@ -13,7 +13,7 @@
   "usage.updated": "{time}前更新",
   "usage.refresh": "重新整理",
   "usage.close": "關閉",
-  "usage.barTitle": "Claude Code／Codex／Grok 用量上限",
+  "usage.barTitle": "Claude Code／Codex／Grok／Antigravity 用量上限",
   "usage.snapshot": "紀錄於 {time}前",
   "usage.enableClaude": "顯示 Claude Code 用量（會從鑰匙圈讀取登入 token）",
   "usage.claudeOff": "已關閉",
@@ -36,5 +36,15 @@
   "usage.modeLabel": "顯示已用或剩餘",
   "usage.err.rate-limited": "Anthropic API 限流中，請幾分鐘後再試。",
   "usage.warn.rate-limited": "Anthropic API 限流中，顯示的是上次的數值。",
-  "usage.warn.stale": "這次更新失敗，顯示的是上次的數值。"
+  "usage.warn.stale": "這次更新失敗，顯示的是上次的數值。",
+  "usage.agy": "agy",
+  "usage.agyFull": "Antigravity",
+  "usage.agyGemini": "agy·G",
+  "usage.agyOther": "agy·C",
+  "usage.agyGeminiFull": "Antigravity · Gemini",
+  "usage.agyOtherFull": "Antigravity · Claude/GPT",
+  "usage.enableAgy": "顯示 Antigravity 用量（會執行 agy usage）",
+  "usage.err.agy-not-installed": "未安裝 Antigravity CLI（agy）。",
+  "usage.err.agy-failed": "無法讀取 Antigravity 用量，請執行 agy login 登入。",
+  "usage.err.agy-bad-response": "agy usage 的輸出格式不符。"
 }

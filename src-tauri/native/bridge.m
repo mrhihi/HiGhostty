@@ -925,7 +925,7 @@ static NSDictionary *scanSurfaces(NSArray *ids,NSArray *agents) {
     // Agent process names come from the prompt rules (regex fragments); fall back to the built-in list.
     NSRegularExpression *agentName=nil;
     if([agents isKindOfClass:NSArray.class]&&agents.count)agentName=[NSRegularExpression regularExpressionWithPattern:[NSString stringWithFormat:@"^(%@)\\b",[agents componentsJoinedByString:@"|"]] options:NSRegularExpressionCaseInsensitive error:nil];
-    if(!agentName)agentName=[NSRegularExpression regularExpressionWithPattern:@"^(claude|codex|gemini|copilot|aider|opencode|\\d+\\.\\d+\\.\\d+|node|python3?|bun|deno)\\b" options:0 error:nil];
+    if(!agentName)agentName=[NSRegularExpression regularExpressionWithPattern:@"^(claude|codex|agy|grok|copilot|aider|opencode|\\d+\\.\\d+\\.\\d+|node|python3?|bun|deno)\\b" options:0 error:nil];
     NSMutableDictionary *out=[NSMutableDictionary dictionary];
     for(NSString *identifier in ids){
         HGSurface *s=surfaces[identifier];if(!s||!s.surface||s.closing)continue;

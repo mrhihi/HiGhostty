@@ -1,18 +1,18 @@
-// Claude Code / Codex / Grok 用量。細節與驗收見 docs/usage.md。
+// Claude Code / Codex / Grok / Antigravity（agy）用量。細節與驗收見 docs/usage.md。
 // 錯誤只回代碼（前端翻譯）；Claude 的 OAuth token 只存在記憶體，不寫檔、不進錯誤訊息。
 use serde_json::{json, Value};
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
-// 端點限流很嚴（連續兩次請求就會 429），所以成功與失敗都要久一點才重打；手動重新整理也有最短間隔。
-const CLAUDE_TTL: Duration = Duration::from_secs(180);
-const CLAUDE_RETRY: Duration = Duration::from_secs(180);
-const CLAUDE_MIN_FORCE: Duration = Duration::from_secs(30);
+// Claude 端點限流很嚴（連續兩次請求就會 429）、agy 每次要跑約 2.5 秒，所以成功與失敗都快取一陣子；手動重新整理也有最短間隔。
+const CACHE_TTL: Duration = Duration::from_secs(180);
+const CACHE_MIN_FORCE: Duration = Duration::from_secs(30);
+const AGY_TIMEOUT: Duration = Duration::from_secs(15);
 const TAIL_BYTES: u64 = 512 * 1024;
 const MAX_CODEX_FILES: usize = 6;
 
@@ -264,21 +264,22 @@ pub async fn usage_grok() -> Value {
     tauri::async_runtime::spawn_blocking(move || grok_read(&root)).await.unwrap_or_else(|_| failure("grok-no-data"))
 }
 
-// ---------- Claude Code ----------
+// ---------- 快取（Claude Code 與 agy 共用） ----------
 
-struct ClaudeState {
+struct CacheState {
     at: Instant,
     // 最近一次的結果（可能是錯誤）與最近一次成功的結果；失敗時先顯示舊數字並標註警告。
     latest: Value,
     good: Option<Value>,
 }
-static CLAUDE: Mutex<Option<ClaudeState>> = Mutex::new(None);
+static CLAUDE: Mutex<Option<CacheState>> = Mutex::new(None);
+static AGY: Mutex<Option<CacheState>> = Mutex::new(None);
 
 fn is_failure(value: &Value) -> bool {
     value.get("error").is_some()
 }
 
-impl ClaudeState {
+impl CacheState {
     fn response(&self) -> Value {
         match (&self.good, is_failure(&self.latest)) {
             (Some(good), true) => {
@@ -350,27 +351,121 @@ fn claude_fetch() -> Value {
     }
 }
 
-#[tauri::command]
-pub async fn usage_claude(force: Option<bool>) -> Value {
-    let force = force.unwrap_or(false);
-    if let Some(state) = CLAUDE.lock().ok().as_deref().and_then(Option::as_ref) {
-        let ttl = if is_failure(&state.latest) { CLAUDE_RETRY } else { CLAUDE_TTL };
-        let wait = if force { CLAUDE_MIN_FORCE } else { ttl };
+/// 所有視窗共用快取：沒過期就回快取，`force` 也至少間隔 CACHE_MIN_FORCE；失敗也記下時間，避免每次輪詢都重跑。
+async fn cached(cell: &'static Mutex<Option<CacheState>>, force: bool, fetch: fn() -> Value, fallback: &'static str) -> Value {
+    if let Some(state) = cell.lock().ok().as_deref().and_then(Option::as_ref) {
+        let wait = if force { CACHE_MIN_FORCE } else { CACHE_TTL };
         if state.at.elapsed() < wait {
             return state.response();
         }
     }
-    let value = tauri::async_runtime::spawn_blocking(claude_fetch).await.unwrap_or_else(|_| failure("network"));
-    // 失敗也記下時間，避免每次輪詢都彈 Keychain 授權或打 API。
-    let mut guard = match CLAUDE.lock() {
+    let value = tauri::async_runtime::spawn_blocking(fetch).await.unwrap_or_else(|_| failure(fallback));
+    let mut guard = match cell.lock() {
         Ok(g) => g,
         Err(_) => return value,
     };
     let good = if is_failure(&value) { guard.as_ref().and_then(|s| s.good.clone()) } else { Some(value.clone()) };
-    let state = ClaudeState { at: Instant::now(), latest: value, good };
+    let state = CacheState { at: Instant::now(), latest: value, good };
     let response = state.response();
     *guard = Some(state);
     response
+}
+
+#[tauri::command]
+pub async fn usage_claude(force: Option<bool>) -> Value {
+    cached(&CLAUDE, force.unwrap_or(false), claude_fetch, "network").await
+}
+
+// ---------- Antigravity（agy） ----------
+// 執行 `agy usage --json`（用 agy 自己的登入查額度）；參數陣列、不經 shell。
+
+/// `gemini-5h` → `gemini`、`3p-weekly` → `3p`。
+fn agy_group_id(bucket_id: &str) -> &str {
+    bucket_id.rsplit_once('-').map_or(bucket_id, |(prefix, _)| prefix)
+}
+
+fn agy_from_json(v: &Value) -> Value {
+    if v.get("status").and_then(Value::as_str) != Some("SUCCESS") {
+        return failure("agy-failed");
+    }
+    let mut groups = Vec::new();
+    for group in v.pointer("/command/data/groups").and_then(Value::as_array).into_iter().flatten() {
+        let (mut id, mut five, mut week) = (None, Value::Null, Value::Null);
+        for bucket in group.get("buckets").and_then(Value::as_array).into_iter().flatten() {
+            let Some(left) = bucket.get("remaining_fraction").and_then(Value::as_f64).filter(|n| n.is_finite()) else { continue };
+            let entry = json!({ "pct": (1.0 - left) * 100.0, "resets_at": bucket.get("reset_time").cloned().unwrap_or(Value::Null) });
+            match bucket.get("window").and_then(Value::as_str) {
+                Some("5h") => five = entry,
+                Some("weekly") => week = entry,
+                _ => continue,
+            }
+            if id.is_none() {
+                id = bucket.get("id").and_then(Value::as_str).map(agy_group_id);
+            }
+        }
+        if five.is_null() && week.is_null() {
+            continue;
+        }
+        groups.push(json!({
+            "id": id.unwrap_or(""),
+            "name": group.get("name").cloned().unwrap_or(Value::Null),
+            "five_hour": five,
+            "week": week,
+        }));
+    }
+    if groups.is_empty() {
+        return failure("agy-bad-response");
+    }
+    let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    json!({ "groups": groups, "updated_at": at })
+}
+
+fn agy_path() -> Option<String> {
+    static PATH: OnceLock<String> = OnceLock::new();
+    if let Some(path) = PATH.get() {
+        return Some(path.clone());
+    }
+    let path = crate::lookup_program("agy")?;
+    Some(PATH.get_or_init(|| path).clone())
+}
+
+fn agy_fetch() -> Value {
+    let Some(agy) = agy_path() else { return failure("agy-not-installed") };
+    let Ok(mut child) = Command::new(agy).args(["usage", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return failure("agy-failed");
+    };
+    // 另開執行緒讀 stdout，主迴圈只管逾時；逾時就 kill。
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(out) = stdout.as_mut() {
+            let _ = out.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + AGY_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // 失敗時不等讀取執行緒：若 agy 的子行程還握著 stdout，join 會卡住。
+    if !status.is_some_and(|s| s.success()) {
+        return failure("agy-failed");
+    }
+    let body = reader.join().unwrap_or_default();
+    serde_json::from_slice::<Value>(&body).map(|v| agy_from_json(&v)).unwrap_or_else(|_| failure("agy-bad-response"))
+}
+
+#[tauri::command]
+pub async fn usage_agy(force: Option<bool>) -> Value {
+    cached(&AGY, force.unwrap_or(false), agy_fetch, "agy-failed").await
 }
 
 #[cfg(test)]
@@ -461,12 +556,52 @@ mod tests {
     #[test]
     fn claude_failure_keeps_last_good_value_with_warning() {
         let good = claude_from_json(&json!({"five_hour": {"utilization": 10.0, "resets_at": "x"}}));
-        let state = ClaudeState { at: Instant::now(), latest: failure("rate-limited"), good: Some(good) };
+        let state = CacheState { at: Instant::now(), latest: failure("rate-limited"), good: Some(good) };
         let r = state.response();
         assert_eq!(r["five_hour"]["pct"], 10.0);
         assert_eq!(r["warning"], "rate-limited");
         assert!(r.get("error").is_none());
-        let bare = ClaudeState { at: Instant::now(), latest: failure("rate-limited"), good: None };
+        let bare = CacheState { at: Instant::now(), latest: failure("rate-limited"), good: None };
         assert_eq!(bare.response()["error"], "rate-limited");
+    }
+
+    const AGY_SAMPLE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"...","command":{"name":"usage","data":{"groups":[
+        {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-24T02:40:03Z"},
+            {"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2026-12-17T07:05:03Z"}]},
+        {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":1},
+            {"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}"#;
+
+    #[test]
+    fn agy_maps_groups_and_remaining_fraction() {
+        let v = agy_from_json(&serde_json::from_str(AGY_SAMPLE).unwrap());
+        let groups = v["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["id"], "gemini");
+        assert_eq!(groups[0]["name"], "Gemini Models");
+        assert_eq!(groups[0]["five_hour"]["pct"], 50.0);
+        assert_eq!(groups[0]["week"]["pct"], 25.0);
+        assert_eq!(groups[0]["week"]["resets_at"], "2026-12-24T02:40:03Z");
+        // 滿額時沒有 reset_time。
+        assert_eq!(groups[1]["id"], "3p");
+        assert_eq!(groups[1]["five_hour"]["pct"], 0.0);
+        assert!(groups[1]["week"]["resets_at"].is_null());
+        assert!(v["updated_at"].is_u64());
+        assert!(v.get("error").is_none());
+    }
+
+    #[test]
+    fn agy_skips_buckets_without_fraction_and_rejects_empty() {
+        let partial = json!({"status":"SUCCESS","command":{"data":{"groups":[
+            {"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.9},{"id":"gemini-weekly","window":"weekly"}]},
+            {"name":"Empty","buckets":[{"id":"x-5h","window":"5h"}]}]}}});
+        let v = agy_from_json(&partial);
+        assert_eq!(v["groups"].as_array().unwrap().len(), 1);
+        assert!(v["groups"][0]["week"].is_null());
+        assert!((v["groups"][0]["five_hour"]["pct"].as_f64().unwrap() - 10.0).abs() < 1e-9);
+        assert_eq!(agy_from_json(&json!({"status":"SUCCESS","command":{"data":{"groups":[]}}}))["error"], "agy-bad-response");
+        assert_eq!(agy_from_json(&json!({"status":"ERROR"}))["error"], "agy-failed");
+        assert_eq!(agy_group_id("plain"), "plain");
     }
 }

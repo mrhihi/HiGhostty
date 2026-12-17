@@ -16,7 +16,7 @@
   "settings.controlOff": "Off",
   "settings.controlReadonly": "Read-only",
   "settings.controlFull": "Full",
-  "settings.skillHelp": "The skill teaches an agent how to use these commands. Nothing is written until you press a button: it goes into each agent's skills folder (skills/highostty/SKILL.md under ~/.claude, ~/.codex, ~/.copilot, ~/.gemini) and can be removed at any time. For other agents, copy the content into their global instructions.",
+  "settings.skillHelp": "The skill teaches an agent how to use these commands. Nothing is written until you press a button: it goes into each agent's skills folder (skills/highostty/SKILL.md under ~/.claude, ~/.codex, ~/.copilot, ~/.gemini/config) and can be removed at any time. For other agents, copy the content into their global instructions.",
   "settings.copySkill": "Copy skill content",
   "settings.diagnostics": "Diagnostics",
   "settings.shortcuts": "Shortcuts",

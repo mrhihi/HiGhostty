@@ -5,7 +5,7 @@ export const AI_TOOLS: AiTool[] = [
   { id: "claude", label: "Claude Code", program: "claude", modelFlag: "--model", models: ["opus", "sonnet", "haiku"] },
   { id: "codex", label: "Codex CLI", program: "codex", modelFlag: "--model", models: ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"] },
   { id: "copilot", label: "GitHub Copilot CLI", program: "copilot", modelFlag: "--model", models: ["claude-sonnet-4.5", "claude-sonnet-4", "gpt-5"] },
-  { id: "gemini", label: "Gemini CLI", program: "gemini", modelFlag: "--model", models: ["gemini-2.5-pro", "gemini-2.5-flash"] },
+  { id: "agy", label: "Antigravity CLI", program: "agy", modelFlag: "--model", models: ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"] },
 ];
 // copyOnSelect: only Claude Code has it (undefined = follow its own settings); written as a `--settings` JSON flag so the command stays a plain string.
 export type Launch = { tool: AiTool; model: string; extra: string; copyOnSelect?: boolean };
@@ -58,7 +58,7 @@ export const DEFAULT_TOOLS: LaunchTools = {
   presets: [
     { id: "claude", name: "Claude Code", tool: "claude", model: "", extra: "" },
     { id: "codex", name: "Codex CLI", tool: "codex", model: "", extra: "" },
-    { id: "gemini", name: "Gemini CLI", tool: "gemini", model: "", extra: "" },
+    { id: "agy", name: "Antigravity CLI", tool: "agy", model: "", extra: "" },
   ],
   openers: [{ id: "vscode", name: "Visual Studio Code", app: "Visual Studio Code" }],
 };

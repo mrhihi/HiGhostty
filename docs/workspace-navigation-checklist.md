@@ -69,7 +69,7 @@
 
 - [ ] 編輯頁籤／收藏：「啟動方式」只列出有安裝的 AI 工具；選了工具後出現模型、額外參數與最終命令預覽，原本的命令輸入框隱藏；切回「一般 shell／自訂命令」可自己輸入（可帶參數）。
 - [ ] 重開編輯頁，已存的 `claude --model opus --resume` 會還原成工具＋模型＋額外參數；自訂命令維持原樣。
-- [ ] 勾 tmux 後開啟 claude／codex／gemini／copilot 都能啟動（PATH 內含程式資料夾，node 腳本找得到 node）。
+- [ ] 勾 tmux 後開啟 claude／codex／agy／copilot 都能啟動（PATH 內含程式資料夾，node 腳本找得到 node）。
 - [ ] 編輯頁預設較寬、字較大；拖曳右緣（300～760px）調整、雙擊還原，重啟後寬度還原（`localStorage("detail-width")`）。
 - [ ] 頁籤列（`#tab-strip`）：側欄收合或開「收藏／片段」時，rail 旁出現頁籤編號列，順序同 ⌘1～⌘9；點擊切換；開「工作區」時隱藏；rail 底部按鈕可開關，重啟後保留（`localStorage` 的 `tab-strip`）。
 - [ ] 頁籤列的待處理樣式：確定等待＝淡橘底＋左色條＋閃爍圓點，低信心＝淡底＋空心圈；hover 顯示問題與選項；切過去後消失。

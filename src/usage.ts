@@ -1,4 +1,4 @@
-// Pure logic for the footer usage indicator (Claude Code / Codex / Grok); DOM lives in usage-bar.ts.
+// Pure logic for the footer usage indicator (Claude Code / Codex / Grok / Antigravity); DOM lives in usage-bar.ts.
 import { t } from "./i18n.ts";
 
 export type UsageWindow = { pct: number; resetsAt: number | null };
@@ -43,6 +43,31 @@ export function parseUsage(raw: unknown): ProductUsage {
     warning: typeof r.warning === "string" ? r.warning : null,
     updatedAt: typeof r.updated_at === "number" ? r.updated_at * 1000 : null,
   };
+}
+
+export type AgyGroup = { id: string; name: string; usage: ProductUsage };
+export type AgyUsage = { groups: AgyGroup[]; error: string | null };
+
+// agy 回傳多組額度（Gemini、Claude/GPT…），每組各有 5h／7d；舊值附帶的 warning 套到每一組。
+export function parseAgy(raw: unknown): AgyUsage {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const list = Array.isArray(r.groups) ? r.groups : [];
+  const groups = list.flatMap((item): AgyGroup[] => {
+    if (!item || typeof item !== "object") return [];
+    const g = item as Record<string, unknown>;
+    const usage = parseUsage({ five_hour: g.five_hour, week: g.week, warning: r.warning, updated_at: r.updated_at });
+    if (usage.error) return [];
+    return [{ id: typeof g.id === "string" ? g.id : "", name: typeof g.name === "string" ? g.name : "", usage }];
+  });
+  const error = typeof r.error === "string" ? r.error : groups.length === 0 ? "agy-bad-response" : null;
+  return { groups, error };
+}
+
+// 已知組別用短名／長名；未知組別（日後 agy 新增的）直接用 JSON 的名稱。
+export function agyLabel(id: string, name: string, full = false): string {
+  if (id === "gemini") return t(full ? "usage.agyGeminiFull" : "usage.agyGemini");
+  if (id === "3p") return t(full ? "usage.agyOtherFull" : "usage.agyOther");
+  return full ? `${t("usage.agyFull")} · ${name}` : name || t("usage.agy");
 }
 
 // A window whose reset time has passed is stale: the real value is back to 0.

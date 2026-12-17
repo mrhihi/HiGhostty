@@ -16,6 +16,14 @@ test("the shipped rules file is valid", () => {
   assert.ok(rules.agents.includes("claude"));
 });
 
+test("native-binary agents are recognized by process name", () => {
+  const { rules } = buildRules(builtin);
+  const agentName = new RegExp(`^(${rules.agents.join("|")})\\b`, "i");
+  for (const name of ["agy", "grok", "codex", "2.1.296"]) assert.ok(agentName.test(name), name);
+  assert.ok(!agentName.test("gemini"));
+  assert.deepEqual(rules.agents, DEFAULT_AGENTS);
+});
+
 test("user rules come first and can add agents and footers", () => {
   const user = JSON.stringify({
     agents: ["myagent"],

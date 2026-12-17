@@ -95,7 +95,7 @@
 
 ## 用量指示（`src/usage.ts`、`src/usage-bar.ts`、`src-tauri/src/usage.rs`）
 
-修改 footer 右側的 Claude Code／Codex 用量、鑰匙圈讀取或其細節浮層前，先讀 `docs/usage.md`。重點：
+修改 footer 右側的 Claude Code／Codex／Grok／Antigravity（agy）用量、鑰匙圈讀取或其細節浮層前，先讀 `docs/usage.md`。重點：
 
 - 門檻、解析、格式化等純邏輯只放 `src/usage.ts` 並補 `tests/usage.test.mjs`；Rust 只回原始數值與錯誤代碼（前端翻譯）。
 - Claude 的 OAuth token 只留在記憶體：經 stdin 傳給 curl、不寫檔、不進錯誤訊息或日誌；使用者可在細節浮層關閉 Claude 用量（關閉時不讀鑰匙圈）。

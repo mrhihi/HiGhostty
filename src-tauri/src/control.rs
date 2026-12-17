@@ -441,7 +441,7 @@ const SKILL_TARGETS: &[(&str, &str, &str)] = &[
     ("claude", "Claude Code", ".claude/skills"),
     ("codex", "Codex", ".codex/skills"),
     ("copilot", "GitHub Copilot", ".copilot/skills"),
-    ("gemini", "Gemini CLI", ".gemini/skills"),
+    ("agy", "Antigravity CLI", ".gemini/config/skills"),
 ];
 fn skill_path(target: &str) -> Result<PathBuf, String> {
     let (_, _, dir) = SKILL_TARGETS

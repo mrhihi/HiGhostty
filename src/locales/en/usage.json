@@ -13,7 +13,7 @@
   "usage.updated": "Updated {time} ago",
   "usage.refresh": "Refresh",
   "usage.close": "Close",
-  "usage.barTitle": "Claude Code / Codex / Grok usage limits",
+  "usage.barTitle": "Claude Code / Codex / Grok / Antigravity usage limits",
   "usage.snapshot": "Snapshot {time} ago",
   "usage.enableClaude": "Show Claude Code usage (reads the login token from Keychain)",
   "usage.claudeOff": "Turned off",
@@ -36,5 +36,15 @@
   "usage.modeLabel": "Show used or remaining",
   "usage.err.rate-limited": "Rate limited by the Anthropic API. Try again in a few minutes.",
   "usage.warn.rate-limited": "Rate limited by the Anthropic API; showing the last value.",
-  "usage.warn.stale": "Could not refresh; showing the last value."
+  "usage.warn.stale": "Could not refresh; showing the last value.",
+  "usage.agy": "agy",
+  "usage.agyFull": "Antigravity",
+  "usage.agyGemini": "agy·G",
+  "usage.agyOther": "agy·C",
+  "usage.agyGeminiFull": "Antigravity · Gemini",
+  "usage.agyOtherFull": "Antigravity · Claude/GPT",
+  "usage.enableAgy": "Show Antigravity usage (runs agy usage)",
+  "usage.err.agy-not-installed": "Antigravity CLI (agy) is not installed.",
+  "usage.err.agy-failed": "Could not read Antigravity usage. Run agy login to sign in.",
+  "usage.err.agy-bad-response": "Unexpected output from agy usage."
 }

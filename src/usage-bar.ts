@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { applyI18n, onLocaleChange } from "./i18n-runtime";
 import { t } from "./i18n";
-import { displayPct, effective, errorText, warningText, formatDuration, formatPct, levelOf, parseUsage, resetText, type Mode, type ProductUsage, type UsageWindow } from "./usage";
+import { agyLabel, displayPct, effective, errorText, warningText, formatDuration, formatPct, levelOf, parseAgy, parseUsage, resetText, type AgyUsage, type Mode, type ProductUsage, type UsageWindow } from "./usage";
 
-// 底部右側的用量指示（Claude Code / Codex 的 5 小時與每週、Grok 的每週），點擊浮出細節。
+// 底部右側的用量指示（Claude Code / Codex / Antigravity 各組的 5 小時與每週、Grok 的每週），點擊浮出細節。
 // 細節浮層和 ⌘⇧P 面板一樣靠 overlay-cutout 蓋在終端機 NSView 之上，規則見 docs/usage.md。
 export type UsageBarHost = {
   native: (request: Record<string, unknown>) => Promise<unknown>;
@@ -17,10 +17,11 @@ export type UsageBarHost = {
 const POLL_MS = 180_000;
 const TICK_MS = 60_000;
 const CLAUDE_PREF = "usage-claude";
+const AGY_PREF = "usage-agy";
 const MODE_PREF = "usage-mode";
 
-function readPref(): boolean {
-  try { return localStorage.getItem(CLAUDE_PREF) !== "off"; } catch { return true; }
+function readPref(key: string): boolean {
+  try { return localStorage.getItem(key) !== "off"; } catch { return true; }
 }
 function readMode(): Mode {
   try { return localStorage.getItem(MODE_PREF) === "left" ? "left" : "used"; } catch { return "used"; }
@@ -28,16 +29,18 @@ function readMode(): Mode {
 function writeMode(mode: Mode) {
   try { localStorage.setItem(MODE_PREF, mode); } catch { /* 沒有儲存空間時只在本次生效 */ }
 }
-function writePref(on: boolean) {
-  try { localStorage.setItem(CLAUDE_PREF, on ? "on" : "off"); } catch { /* 沒有儲存空間時只在本次生效 */ }
+function writePref(key: string, on: boolean) {
+  try { localStorage.setItem(key, on ? "on" : "off"); } catch { /* 沒有儲存空間時只在本次生效 */ }
 }
 
 export function initUsageBar(host: UsageBarHost) {
-  let claudeOn = readPref();
+  let claudeOn = readPref(CLAUDE_PREF);
+  let agyOn = readPref(AGY_PREF);
   let mode = readMode();
   let claude: ProductUsage | null = null;
   let codex: ProductUsage | null = null;
   let grok: ProductUsage | null = null;
+  let agy: AgyUsage | null = null;
   let fetchedAt = 0;
   let observer: ResizeObserver | undefined;
 
@@ -107,6 +110,12 @@ export function initUsageBar(host: UsageBarHost) {
     if (claudeOn) push(group(t("usage.claude"), claude, now));
     push(group(t("usage.codex"), codex, now));
     push(group(t("usage.grok"), grok, now));
+    if (agyOn) {
+      // 還沒抓到顯示「agy …」，錯誤顯示「agy —」。
+      if (!agy) push(group(t("usage.agy"), null, now));
+      else if (agy.error) push(group(t("usage.agy"), parseUsage({ error: agy.error }), now));
+      else for (const g of agy.groups) push(group(agyLabel(g.id, g.name), g.usage, now));
+    }
     const sig = `${title}|${next.map((n) => `${n.textContent}${[...n.querySelectorAll<HTMLElement>("[data-level]")].map((x) => x.dataset.level).join("")}`).join("|")}`;
     if (sig === buttonSig) return;
     buttonSig = sig;
@@ -152,6 +161,26 @@ export function initUsageBar(host: UsageBarHost) {
     return box;
   }
 
+  function offSection(name: string): HTMLElement {
+    const off = el("section", "usage-section");
+    off.append(el("div", "usage-section-head"), el("div", "usage-reset", `${name}: ${t("usage.claudeOff")}`));
+    return off;
+  }
+
+  function toggle(text: string, checked: boolean, onChange: (on: boolean) => void): HTMLElement {
+    const label = el("label", "usage-toggle");
+    const box = el("input");
+    box.type = "checkbox";
+    box.checked = checked;
+    box.onchange = () => {
+      onChange(box.checked);
+      renderButton();
+      renderPop();
+    };
+    label.append(box, document.createTextNode(` ${text}`));
+    return label;
+  }
+
   function renderPop() {
     if (!isOpen()) return;
     const now = Date.now();
@@ -175,43 +204,42 @@ export function initUsageBar(host: UsageBarHost) {
     bar.append(el("strong", "", t("usage.title")), el("span", "usage-spacer"), seg, refresh, closeBtn);
 
     const sections = el("div", "usage-sections");
-    if (claudeOn) sections.append(section(t("usage.claude"), claude, now));
-    else {
-      const off = el("section", "usage-section");
-      off.append(el("div", "usage-section-head"), el("div", "usage-reset", `${t("usage.claude")}: ${t("usage.claudeOff")}`));
-      sections.append(off);
-    }
+    sections.append(claudeOn ? section(t("usage.claude"), claude, now) : offSection(t("usage.claude")));
     sections.append(section(t("usage.codex"), codex, now));
     sections.append(section(t("usage.grok"), grok, now, true));
+    if (!agyOn) sections.append(offSection(t("usage.agyFull")));
+    else if (!agy || agy.error) sections.append(section(t("usage.agyFull"), agy && parseUsage({ error: agy.error }), now));
+    else for (const g of agy.groups) sections.append(section(agyLabel(g.id, g.name, true), g.usage, now));
 
     const foot = el("div", "usage-foot");
-    const label = el("label", "usage-toggle");
-    const box = el("input");
-    box.type = "checkbox";
-    box.checked = claudeOn;
-    box.onchange = () => {
-      claudeOn = box.checked;
-      writePref(claudeOn);
-      renderButton();
-      renderPop();
-      if (claudeOn) refreshNow(true).catch(host.notify);
-    };
-    label.append(box, document.createTextNode(` ${t("usage.enableClaude")}`));
-    foot.append(label);
+    foot.append(
+      toggle(t("usage.enableClaude"), claudeOn, (on) => {
+        claudeOn = on;
+        writePref(CLAUDE_PREF, on);
+        if (on) refreshNow(true).catch(host.notify);
+      }),
+      toggle(t("usage.enableAgy"), agyOn, (on) => {
+        agyOn = on;
+        writePref(AGY_PREF, on);
+        if (on) refreshNow().catch(host.notify);
+      }),
+    );
     if (fetchedAt) foot.append(el("div", "usage-reset", t("usage.updated", { time: formatDuration(now - fetchedAt) })));
     pop.replaceChildren(bar, sections, foot);
     pop.setAttribute("aria-label", t("usage.title"));
   }
 
   async function refreshNow(force = false) {
-    const [codexRaw, claudeRaw, grokRaw] = await Promise.all([
+    const [codexRaw, claudeRaw, grokRaw, agyRaw] = await Promise.all([
       invoke("usage_codex").catch(() => ({ error: "no-data" })),
       claudeOn ? invoke("usage_claude", { force }).catch(() => ({ error: "network" })) : Promise.resolve(null),
       invoke("usage_grok").catch(() => ({ error: "grok-no-data" })),
+      agyOn ? invoke("usage_agy", { force }).catch(() => ({ error: "agy-failed" })) : Promise.resolve(null),
     ]);
     codex = parseUsage(codexRaw);
     claude = claudeRaw ? parseUsage(claudeRaw) : null;
     grok = parseUsage(grokRaw);
+    agy = agyRaw ? parseAgy(agyRaw) : null;
     fetchedAt = Date.now();
     renderButton();
     renderPop();

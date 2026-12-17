@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { AI_TOOLS, composeLaunch, parseLaunch, validModel } from "../src/launch.ts";
 
 const claude = AI_TOOLS.find((tool) => tool.id === "claude");
-const gemini = AI_TOOLS.find((tool) => tool.id === "gemini");
+const agy = AI_TOOLS.find((tool) => tool.id === "agy");
 
 test("compose builds program, model and extra arguments", () => {
   assert.equal(composeLaunch(claude, "", ""), "claude");
@@ -13,7 +13,7 @@ test("compose builds program, model and extra arguments", () => {
 
 test("parse reads the stored command back, otherwise it is custom", () => {
   assert.deepEqual(parseLaunch("claude --model opus --resume"), { tool: claude, model: "opus", extra: "--resume" });
-  assert.deepEqual(parseLaunch("gemini -m gemini-2.5-pro"), { tool: gemini, model: "gemini-2.5-pro", extra: "" });
+  assert.deepEqual(parseLaunch("agy --model gemini-4-neon-high"), { tool: agy, model: "gemini-4-neon-high", extra: "" });
   assert.deepEqual(parseLaunch("claude --model=sonnet"), { tool: claude, model: "sonnet", extra: "" });
   assert.deepEqual(parseLaunch("claude --resume"), { tool: claude, model: "", extra: "--resume" });
   assert.equal(parseLaunch("claudex"), undefined);
@@ -32,7 +32,7 @@ test("composed commands read back the same", () => {
 test("copy on select is a Claude-only --settings flag that reads back", () => {
   assert.equal(composeLaunch(claude, "opus", "--resume", false), `claude --settings '{"copyOnSelect":false}' --model opus --resume`);
   assert.equal(composeLaunch(claude, "", "", true), `claude --settings '{"copyOnSelect":true}'`);
-  assert.equal(composeLaunch(gemini, "", "", false), "gemini");
+  assert.equal(composeLaunch(agy, "", "", false), "agy");
   for (const on of [true, false]) {
     const line = composeLaunch(claude, "opus", "--resume", on);
     assert.deepEqual(parseLaunch(line), { tool: claude, model: "opus", extra: "--resume", copyOnSelect: on });
@@ -89,7 +89,7 @@ test("model lists can be overridden per tool and restored", () => {
   assert.deepEqual(parseModelList("a-1, b.2\nbad;x  a-1"), ["a-1", "b.2"]);
   const models = normalizeModels({ claude: ["fresh-1", "x y", 3], codex: [], nope: ["z"] });
   assert.deepEqual(models, { claude: ["fresh-1", "x", "y"] });
-  assert.deepEqual(normalizeTools({ presets: [], openers: [], models: { gemini: ["g-1"] } }).models, { gemini: ["g-1"] });
+  assert.deepEqual(normalizeTools({ presets: [], openers: [], models: { agy: ["g-1"] } }).models, { agy: ["g-1"] });
   const before = builtinModels("claude");
   applyModels({ claude: ["fresh-1"] });
   assert.deepEqual(claude.models, ["fresh-1"]);
@@ -99,9 +99,9 @@ test("model lists can be overridden per tool and restored", () => {
 
 test("icons: normalize and resolve", async () => {
   const { normalizeIcons, resolveIcon } = await import("../src/launch.ts");
-  assert.deepEqual(normalizeIcons({ claude: "claude", codex: "none", gemini: "🤖", copilot: "toolong!", x: "a" }), { codex: "none", gemini: "🤖" });
+  assert.deepEqual(normalizeIcons({ claude: "claude", codex: "none", agy: "🤖", copilot: "toolong!", x: "a" }), { codex: "none", agy: "🤖" });
   assert.deepEqual(resolveIcon("claude", {}), { mark: "claude" });
   assert.deepEqual(resolveIcon("claude", { claude: "none" }), {});
-  assert.deepEqual(resolveIcon("claude", { claude: "gemini" }), { mark: "gemini" });
+  assert.deepEqual(resolveIcon("claude", { claude: "agy" }), { mark: "agy" });
   assert.deepEqual(resolveIcon("claude", { claude: "🤖" }), { text: "🤖" });
 });

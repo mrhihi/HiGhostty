@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { useLocale } from "./i18n-helper.mjs";
-import { displayPct, levelOf, parseUsage, effective, formatPct, formatDuration, resetText, errorText, warningText } from "../src/usage.ts";
+import { agyLabel, displayPct, levelOf, parseAgy, parseUsage, effective, formatPct, formatDuration, resetText, errorText, warningText } from "../src/usage.ts";
 useLocale("en");
 
 test("levelOf thresholds", () => {
@@ -76,4 +76,38 @@ test("warning is parsed and has a fallback text", () => {
   assert.equal(u.error, null);
   assert.match(warningText("rate-limited"), /last value/);
   assert.equal(warningText("weird"), "Could not refresh; showing the last value.");
+});
+
+test("parseAgy keeps each group and applies the shared warning", () => {
+  const agy = parseAgy({
+    groups: [
+      { id: "gemini", name: "Gemini Models", five_hour: { pct: 31.7, resets_at: "2026-12-17T07:05:03Z" }, week: { pct: 6, resets_at: "2026-12-24T02:40:03Z" } },
+      { id: "3p", name: "Claude and GPT models", five_hour: { pct: 0, resets_at: null }, week: { pct: 0, resets_at: null } },
+      { id: "broken", name: "x" },
+      null,
+    ],
+    updated_at: 5,
+    warning: "agy-failed",
+  });
+  assert.equal(agy.error, null);
+  assert.deepEqual(agy.groups.map((g) => g.id), ["gemini", "3p"]);
+  assert.equal(agy.groups[0].usage.fiveHour.resetsAt, Date.parse("2026-12-17T07:05:03Z"));
+  assert.equal(agy.groups[1].usage.week.resetsAt, null);
+  assert.equal(agy.groups[1].usage.warning, "agy-failed");
+  assert.equal(agy.groups[0].usage.updatedAt, 5000);
+});
+
+test("parseAgy reports errors and empty data", () => {
+  assert.deepEqual(parseAgy({ error: "agy-not-installed" }), { groups: [], error: "agy-not-installed" });
+  assert.equal(parseAgy({ groups: [] }).error, "agy-bad-response");
+  assert.equal(parseAgy(null).error, "agy-bad-response");
+});
+
+test("agyLabel names known groups and falls back to the JSON name", () => {
+  assert.equal(agyLabel("gemini", "Gemini Models"), "agy·G");
+  assert.equal(agyLabel("3p", "Claude and GPT models", true), "Antigravity · Claude/GPT");
+  assert.equal(agyLabel("new", "New Models"), "New Models");
+  assert.equal(agyLabel("new", "New Models", true), "Antigravity · New Models");
+  assert.equal(agyLabel("", ""), "agy");
+  assert.equal(errorText("agy-not-installed"), "Antigravity CLI (agy) is not installed.");
 });

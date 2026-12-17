@@ -576,6 +576,10 @@ fn control_env(app: tauri::AppHandle, session: String) -> Result<std::collection
 /// 用登入 shell 查程式的絕對路徑（tmux 內不經互動式 shell，PATH 可能找不到）；查不到回 None。
 #[tauri::command]
 async fn program_path(name: String) -> Option<String> {
+    lookup_program(&name)
+}
+/// 同 program_path，給 Rust 端共用（從 Finder 開 App 時 PATH 沒有 ~/.local/bin 之類的路徑）；會阻塞最多 5 秒。
+fn lookup_program(name: &str) -> Option<String> {
     let valid = !name.is_empty() && !name.starts_with('-') && !name.contains('/') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
     if !valid {
         return None;
@@ -862,6 +866,7 @@ fn main() {
             usage::usage_codex,
             usage::usage_claude,
             usage::usage_grok,
+            usage::usage_agy,
             snippets::save_snippets,
             todos::todos,
             todos::save_todos,

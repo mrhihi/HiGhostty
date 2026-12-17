@@ -31,7 +31,7 @@ const fail = (errors: RuleError[], source: RuleErrorSource, key: string, params:
 type Parsed = { agents: string[]; footers: string[]; working: string[]; idle: IdleProcess[]; disable: string[]; rules: CompiledRule[] };
 
 // "\\d+\\.\\d+\\.\\d+": Claude Code's native binary is named after its version (e.g. 2.1.296).
-export const DEFAULT_AGENTS = ["claude", "codex", "gemini", "copilot", "aider", "opencode", "\\d+\\.\\d+\\.\\d+", "node", "python3?", "bun", "deno"];
+export const DEFAULT_AGENTS = ["claude", "codex", "agy", "grok", "copilot", "aider", "opencode", "\\d+\\.\\d+\\.\\d+", "node", "python3?", "bun", "deno"];
 const LAYOUTS = ["cursor-menu", "confirm-menu"];
 
 function strings(value: unknown, field: string, source: RuleErrorSource, errors: RuleError[]): string[] {

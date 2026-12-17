@@ -16,7 +16,7 @@
   "settings.controlOff": "關閉",
   "settings.controlReadonly": "唯讀",
   "settings.controlFull": "完整",
-  "settings.skillHelp": "skill 教 agent 怎麼使用這些指令。按下按鈕才會寫入各 agent 的 skills 資料夾（~/.claude、~/.codex、~/.copilot、~/.gemini 底下的 skills/highostty/SKILL.md），也可以隨時移除；其他 agent 可複製內容貼到它的全域指示。",
+  "settings.skillHelp": "skill 教 agent 怎麼使用這些指令。按下按鈕才會寫入各 agent 的 skills 資料夾（~/.claude、~/.codex、~/.copilot、~/.gemini/config 底下的 skills/highostty/SKILL.md），也可以隨時移除；其他 agent 可複製內容貼到它的全域指示。",
   "settings.copySkill": "複製 skill 內容",
   "settings.diagnostics": "診斷",
   "settings.shortcuts": "快捷鍵",

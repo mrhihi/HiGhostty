@@ -75,7 +75,7 @@ export function badgeText(count: number): string {
   return count > 99 ? "99+" : String(count);
 }
 
-// Agents (Claude Code, Codex, Gemini, Copilot …) put a spinner glyph in the
+// Agents (Claude Code, Codex, Antigravity, Copilot …) put a spinner glyph in the
 // terminal title while working and drop it when they stop to ask something.
 // Braille dots, plus the half circles Claude Code 2.1.228+ uses as its busy spinner.
 const BRAILLE = /^[⠀-⣿◐-◓]/;
@@ -97,7 +97,7 @@ const QUESTION_END = /[?:？：]$/;
 const clean = (line: string) => line.replace(/^[❯›>▶●○◉]\s*/, "").trim();
 
 type Menu = { question: string; options: string[]; selected?: number; exact?: boolean };
-// Numbered options with a cursor on one of them (Claude, Codex, Gemini menus).
+// Numbered options with a cursor on one of them (Claude, Codex, Antigravity menus).
 function numberedMenu(lines: string[]): Menu | undefined {
   const tail = lines.slice(-LAYOUT_LINES);
   const cursor = tail.findLastIndex((line) => MENU_CURSOR.test(line));

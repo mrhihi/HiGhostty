@@ -37,7 +37,7 @@ export function validKey(name: string): boolean {
 }
 
 // Agents `agent start` can launch; the name is also the executable.
-export const AGENT_KINDS = ["claude", "codex", "gemini", "opencode", "copilot", "aider"] as const;
+export const AGENT_KINDS = ["claude", "codex", "agy", "opencode", "copilot", "aider"] as const;
 
 export const OPS: OpSpec[] = [
   { name: "ping", write: false, summary: "確認 HiGhostty 控制指令可用" },
