@@ -633,7 +633,8 @@ static NSView *findWebView(NSView *view); // defined below
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
     double x=0,y=0,w=0,h=0;if(_surface)ghostty_surface_ime_point(_surface,&x,&y,&w,&h);
     if(actual)*actual=self.markedRange;
-    NSRect rect=[self convertRect:NSMakeRect(x,y,w,h) toView:nil];return [self.window convertRectToScreen:rect];
+    // ime_point 的 y 是游標格的底邊；此 view 為 flipped，要減去 h 才是頂邊。
+    NSRect rect=[self convertRect:NSMakeRect(x,y-h,w,h) toView:nil];return [self.window convertRectToScreen:rect];
 }
 - (void)doCommandBySelector:(SEL)selector {
     @try { [self handleCommand:selector]; }
