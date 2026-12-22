@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { OPS, AGENT_KINDS, MAX_KEYS, MAX_PROMPT_CHARS, absentReply, agentCommand, agentInShell, confirmedState, keysProblem, promptProblem, startReady, ALERT_LIMITS, SNIPPET_LIMITS, STATUS_MAX_CHARS, alertInput, snippetInput, favoriteInput, sameFavorite, FAVORITE_NAME_MAX, statusText, DEFAULT_WAIT_MS, KEY_NAMES, MAX_COMMAND_CHARS, commandLine, commandProblem, isShellName, shellPromptReady, shellQuote, validKey, MAX_WAIT_MS, authorize, claimFor, errReply, findMatch, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, tailLines, usage, waitLimit, waitSatisfied } from "../src/control.ts";
+import { OPS, AGENT_KINDS, MAX_KEYS, MAX_PROMPT_CHARS, absentReply, agentCommand, agentInShell, confirmedState, keysProblem, promptProblem, startReady, ALERT_LIMITS, SNIPPET_LIMITS, STATUS_MAX_CHARS, alertInput, snippetInput, favoriteInput, favoriteListResult, favoriteTargetProblem, sameFavorite, FAVORITE_NAME_MAX, statusText, DEFAULT_WAIT_MS, KEY_NAMES, MAX_COMMAND_CHARS, commandLine, commandProblem, isShellName, shellPromptReady, shellQuote, validKey, MAX_WAIT_MS, authorize, claimFor, errReply, findMatch, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, tailLines, usage, waitLimit, waitSatisfied } from "../src/control.ts";
 
 const parse = (...argv) => parseArgv(argv);
 
@@ -289,6 +289,60 @@ test("sameFavorite: same single path, same name, same group", () => {
   assert.equal(sameFavorite(items, "/s", "split", undefined), undefined);
 });
 
+test("--favorite: agent start and tab new take a favorite; favorite list is read-only", () => {
+  const start = parse("agent", "start", "claude", "--favorite", "API", "--timeout", "60000", "--", "--model", "opus");
+  assert.equal(start.parsed.flags.favorite, "API");
+  assert.deepEqual(start.parsed.rest, ["--model", "opus"]);
+  assert.equal(parse("tab", "new", "--favorite", "API", "--", "echo hi").parsed.flags.favorite, "API");
+  assert.equal(parse("agent", "start", "claude", "--favorite").reply.error.code, "bad_args");
+  const list = parse("favorite", "list");
+  assert.equal(list.parsed.op.name, "favorite list");
+  assert.equal(list.parsed.op.write, false);
+  assert.equal(authorize("readonly", list.parsed.op), null);
+  assert.equal(claimFor(list.parsed, { callerHere: true, ownsSurface: () => false }), "owner");
+  assert.equal(parse("favorite", "list", "x").reply.error.code, "bad_args");
+  // With --favorite the caller's window answers (and rejects --tab), not the window owning the tab.
+  const both = parse("agent", "start", "claude", "--favorite", "API", "--tab", "tab-1").parsed;
+  assert.equal(claimFor(both, { callerHere: true, ownsSurface: () => false, ownsTab: () => false }), "owner");
+  assert.equal(claimFor(both, { callerHere: false, ownsSurface: () => false, ownsTab: () => true }), "none");
+  assert.match(absentReply(both).error.message, /呼叫者的終端機已不在/);
+});
+
+test("favoriteTargetProblem: --favorite conflicts with --tab, --new-session and tab new --tmux", () => {
+  const problem = (...argv) => { const { parsed } = parse(...argv); return favoriteTargetProblem(parsed.op.name, parsed.flags); };
+  assert.equal(problem("agent", "start", "claude"), undefined);
+  assert.equal(problem("agent", "start", "claude", "--tab", "t", "--new-session"), undefined);
+  assert.equal(problem("tab", "new", "--tmux"), undefined);
+  assert.equal(problem("agent", "start", "claude", "--favorite", "F", "--cwd", "/x", "--focus"), undefined);
+  assert.equal(problem("tab", "new", "--favorite", "F", "--cwd", "/x"), undefined);
+  assert.match(problem("agent", "start", "claude", "--favorite", "F", "--tab", "t"), /--tab/);
+  assert.match(problem("agent", "start", "claude", "--favorite", "F", "--new-session"), /--new-session/);
+  assert.match(problem("tab", "new", "--favorite", "F", "--tmux"), /--tmux/);
+  assert.match(problem("tab", "new", "--favorite", "  "), /不可空白/);
+});
+
+test("favoriteListResult: group name or null, first path, open root instances only", () => {
+  const favorites = [
+    { id: "f1", name: "API", groupId: "g1", tab: { paths: ["/api", "/api/web"] } },
+    { id: "f2", name: "Notes", tab: { paths: [] } },
+    { id: "f3", name: "Gone group", groupId: "missing", tab: { paths: ["/x"] } },
+  ];
+  const folders = [{ id: "g1", name: "工作" }];
+  const tabs = [
+    { id: "t1", favoriteId: "f1" },
+    { id: "t2", favoriteId: "f1", parentId: "t1" },
+    { id: "t3", favoriteId: "f1" },
+    { id: "t4" },
+  ];
+  assert.deepEqual(favoriteListResult(favorites, folders, tabs), {
+    favorites: [
+      { id: "f1", name: "API", group: "工作", path: "/api", open: ["t1", "t3"] },
+      { id: "f2", name: "Notes", group: null, path: null, open: [] },
+      { id: "f3", name: "Gone group", group: null, path: "/x", open: [] },
+    ],
+  });
+});
+
 test("Phase 6 commands parse and need full mode", () => {
   const start = parse("agent", "start", "claude", "--cwd", "/tmp/x", "--timeout", "60000", "--", "--model", "opus");
   assert.deepEqual(start.parsed.args, { kind: "claude" });
@@ -396,7 +450,7 @@ test("the skill's write examples are the ones that need full mode", () => {
   for (const argv of examples) {
     const name = parseArgv(argv).parsed.op.name;
     if (["tab new", "surface run", "surface key", "files reveal", "files quicklook", "snippet add", "favorite add", "agent start", "agent prompt", "agent keys"].includes(name)) assert.equal(needsFull(argv), true, name);
-    if (["alert raise", "alert clear", "tab status", "surface read", "surface wait", "tab list", "agent list", "window list", "whoami"].includes(name)) assert.equal(needsFull(argv), false, name);
+    if (["alert raise", "alert clear", "tab status", "surface read", "surface wait", "tab list", "agent list", "window list", "whoami", "favorite list"].includes(name)) assert.equal(needsFull(argv), false, name);
   }
 });
 

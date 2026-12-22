@@ -22,7 +22,8 @@
 |---|---|---|
 | `ping`、`whoami`、`help` | caller | 測試、呼叫者所在的視窗／頁籤／終端機、指令清單 |
 | `window list` | all | 各視窗：是否在前景、頁籤數、使用中頁籤 |
-| `tab list [--here]` | all | 各視窗的頁籤與終端機（id、cwd、title、exited、tmux、是否為呼叫者）；`--here` 只列呼叫者所在的視窗 |
+| `tab list [--here]` | all | 各視窗的頁籤與終端機（id、cwd、title、exited、tmux、是否為呼叫者）；每個頁籤的 `favorite` 是所屬收藏的 id（子頁籤看根頁籤，沒有則為 null）；`--here` 只列呼叫者所在的視窗 |
+| `favorite list` | caller | 收藏清單 `{favorites:[{id, name, group, path, open}]}`：`group` 是群組名稱（未分組為 null），`path` 是第一個路徑，`open` 是在**呼叫者視窗**開著的實例（根頁籤）id，空陣列代表這個視窗沒開 |
 | `agent list [--here]` | all | 偵測到 agent 的終端機與狀態 `blocked`／`working`／`idle`（`agentState`） |
 | `surface read <id> [--lines N] [--scrollback]` | surface | 讀畫面；`--scrollback` 含捲動緩衝（原生端最多回傳尾端 2 MB），`--lines` 取最後 N 行（上限 5000） |
 | `surface wait <id> (--match 字串…\|--regex 式) [--lines N] [--timeout ms]` | surface | 輪詢到輸出出現；檢查含捲動緩衝的最後 N 行（預設 200），已存在的輸出也算命中 |
@@ -42,7 +43,7 @@
 
 | 指令 | 範圍 | 說明 |
 |---|---|---|
-| `tab new [--cwd 路徑] [--tmux] [--focus] [-- 命令…]` | caller | 在呼叫者所在的視窗開新頁籤，**預設在背景**（不切過去、不搶焦點；空工作區例外），`--focus` 才切過去。回傳 `{tab, surface, window, background}`。給命令時在 shell 裡執行（頁籤保留）；`--tmux` 時命令改為 tmux 的啟動命令，命令結束頁籤就關閉 |
+| `tab new [--cwd 路徑] [--tmux] [--favorite 收藏] [--focus] [-- 命令…]` | caller | 在呼叫者所在的視窗開新頁籤，**預設在背景**（不切過去、不搶焦點；空工作區例外），`--focus` 才切過去。回傳 `{tab, surface, window, background}`。給命令時在 shell 裡執行（頁籤保留）；`--tmux` 時命令改為 tmux 的啟動命令，命令結束頁籤就關閉。`--favorite` 見下方 |
 | `surface run <id> -- 命令…` | surface | 在終端機的 shell 提示字元送出一行並按 Enter。shell 不在提示字元（有前景程式、已結束）回 `busy`，不送任何輸入。`--` 後只有一個字詞時視為完整命令列（`-- "npm run dev && echo up"`），多個字詞時各自加引號（argv 語意）；不可含換行、上限 8000 字元 |
 | `surface key <id> <key>` | surface | 送出一個按鍵：enter、tab、esc、backspace、up、down、left、right、ctrl+a 到 ctrl+z |
 
@@ -52,10 +53,16 @@
 | `snippet add --name N --text T [--scope global\|cwd\|絕對目錄] [--keyword K…]` | caller | 新增指令片段到 ⌘⇧P 面板。預設 scope 是呼叫者目前的目錄；同名、同 scope、同內容已存在時不重複新增（`created:false`）。**不提供 `--run`**：agent 新增的片段不會自動執行，由使用者在面板選取、確認後才送進終端機 |
 | `favorite add <dir> [--name N] [--group G]` | caller | 把目錄加入收藏，不開頁籤。相對路徑以呼叫者的目錄為準（經 `resolve_path`，不是目錄回 `bad_args`）；`--name` 預設為目錄名稱（單行、最多 100 字）；`--group` 填群組名稱或 id（先比 id 再比名稱），找不到回 `bad_args` 並列出可用群組，沒填放在未分組。同群組已有同名、單一路徑相同的收藏時不重複新增（`created:false`）。回傳 `{id, name, group, path, created}`；寫入後其他視窗即時更新 |
 
-| `agent start <kind> [--tab 頁籤] [--new-session] [--cwd 路徑] [--focus] [--timeout ms] [-- 參數…]` | caller | 啟動 agent（claude、codex、agy、opencode、copilot、aider，名稱即執行檔），參數各自加引號。沒有 `--tab` 時在新頁籤（預設背景）啟動。`--tab` 用該頁籤聚焦中的終端機（同一個視窗）：沒有 agent 且 shell 在提示字元就把命令送進去（明確的 `--cwd` 會先 `cd`）；已有 agent 或 shell 忙碌回 `busy`、不送輸入；不能對自己所在的終端機送。`--new-session` 必須搭配 `--tab`，走頁籤選單「以新 Shell 開新頁籤」（`shell: true`、掛在來源頁籤下，不繼承啟動命令、tmux、環境變數），shell 到提示字元後再送命令。等到偵測到 agent、畫面兩次輪詢不變且為 idle 或 blocked 才回傳 `{surface, tab, window, agent, state, ready}`，`--tab` 時多 `started`：`shell` 或 `new-shell`（`ready` 為 state 是否 idle；卡在「信任此資料夾？」時 `state:"blocked"`、`ready:false`）。逾時（預設 30 秒，shell 等待與就緒等待共用）回 `timeout`，訊息含 surface id |
+| `agent start <kind> [--tab 頁籤] [--new-session] [--favorite 收藏] [--cwd 路徑] [--focus] [--timeout ms] [-- 參數…]` | caller | 啟動 agent（claude、codex、agy、opencode、copilot、aider，名稱即執行檔），參數各自加引號。沒有 `--tab` 時在新頁籤（預設背景）啟動。`--tab` 用該頁籤聚焦中的終端機（同一個視窗）：沒有 agent 且 shell 在提示字元就把命令送進去（明確的 `--cwd` 會先 `cd`）；已有 agent 或 shell 忙碌回 `busy`、不送輸入；不能對自己所在的終端機送。`--new-session` 必須搭配 `--tab`，走頁籤選單「以新 Shell 開新頁籤」（`shell: true`、掛在來源頁籤下，不繼承啟動命令、tmux、環境變數），shell 到提示字元後再送命令。等到偵測到 agent、畫面兩次輪詢不變且為 idle 或 blocked 才回傳 `{surface, tab, window, agent, state, ready}`，`--tab` 時多 `started`：`shell` 或 `new-shell`（`ready` 為 state 是否 idle；卡在「信任此資料夾？」時 `state:"blocked"`、`ready:false`）。逾時（預設 30 秒，shell 等待與就緒等待共用）回 `timeout`，訊息含 surface id |
 | `agent prompt <id> <text> [--wait] [--timeout ms]` | surface | 對終端機裡的 agent 送出 prompt 並按 Enter（貼上＋真正的 Enter；多行 prompt 靠 bracketed paste 不會提早送出）。**目標是 blocked 時回 `agent_blocked`，什麼都不送**；沒有偵測到 agent 回 `not_found`；不能對自己所在的終端機送。`--wait`：先要看到 working 或 blocked（5 秒內沒有回 `agent_prompt_stalled`），再等狀態穩定（連兩次輪詢）為 idle 或 blocked；逾時回 `timeout`。逾時與 stalled 都**不代表沒送出**，不要重送 |
 | `agent keys <id> <key…>` | surface | 對 agent 依序送按鍵（間隔 60 ms），先全部驗證才送；需要偵測到 agent；不能對自己送。處理 agent 的詢問畫面時使用 |
 
+- `--favorite <名稱或 id>`（`agent start`、`tab new`）：走與收藏右鍵「快速啟動」相同的路徑（`favoriteLaunchOptions` + `newSurface`），讓新頁籤連結該收藏、出現在它的群組，而不是落在未分組。
+  - 名稱比對用 `findFavoriteByQuery`（先比 id 再比名稱）；找不到回 `bad_args` 並列出可用的收藏名稱。
+  - 收藏沒開：開一個連結到收藏的新根頁籤（`favoriteId`）。收藏已開：成為最近使用的那個實例的子頁籤（`parentId`）。**只看呼叫者所在視窗的實例**：收藏開在別的視窗時，會在呼叫者的視窗另開一個連結的實例。
+  - 沿用收藏的 `env`、`tmux`、`tmuxHideStatus`；命令換成指定的 agent（`commandInShell: true`）或 `--` 後的命令（tmux 收藏時是 tmux 的啟動命令，命令結束頁籤就關閉）。`tab new --favorite` 沒給命令時開 shell（沿用收藏的 env／tmux），不論收藏是否已開。
+  - 路徑：`--cwd` > 已開實例聚焦終端機的 cwd > 收藏的第一個路徑 > 目前終端機的 cwd（與右鍵選單相同）。
+  - 不能和 `--tab`、`--new-session`（`agent start`）或 `--tmux`（`tab new`）一起用，回 `bad_args`；有 `--favorite` 時由呼叫者的視窗回覆，不會轉給擁有 `--tab` 頁籤的視窗。回傳多一個 `favorite`（收藏 id）。
 - 判斷 shell 是否在提示字元：一般頁籤看原生 `info` 的前景行程是否為空；tmux 頁籤看 `tmux_panes` 的 pane_current_command 是不是 shell（`isShellName`）。`--new-session` 新開的終端機在 shell 建立前前景也是空的，所以要等 `pids` 出現且前景為空，並且連續兩次都成立，才送啟動命令。
 - `surface run` 先以 `insert-text`（走貼上路徑，有 bracketed paste）送命令，再以 `key enter` 送真正的 Enter，兩者在 Ghostty 同一個佇列依序處理。
 - `key` op（`bridge.m` 的 `sendNamedKey`）自己組 `ghostty_input_key_s` 呼叫 `ghostty_surface_key`（按下＋放開），**不經 NSEvent 與輸入法路徑**，不碰 `HGSurface` 的輸入方法；keycode 是 macOS 虛擬鍵碼。
@@ -111,6 +118,7 @@
 18. 完整模式：`ctl agent start claude --timeout 60000` 開出背景頁籤，agent 就緒後才回傳；頁籤列多一個頁籤、焦點不變。啟動時若跳出「信任此資料夾」，回 `state:"blocked"`。`ctl agent start rm` 回 `bad_args`。
 18b. 同一個視窗裡一個閒置 shell 頁籤（沒有 agent）：`ctl agent start claude --tab <該頁籤 id> --timeout 60000` 在那個終端機啟動，不另開頁籤，回 `started:"shell"`。該頁籤已有 agent、或前景有其他程式時回 `busy` 且畫面沒有新輸入。對自己所在的終端機回 `bad_args`。
 18c. `ctl agent start claude --tab <頁籤 id> --new-session --timeout 60000`：多一個掛在該頁籤下的純 shell 頁籤（不帶該頁籤的啟動命令、tmux、環境變數），agent 在裡面啟動，焦點不變，回 `started:"new-shell"`。沒有 `--tab` 的 `--new-session` 回 `bad_args`。
+18d. 完整模式：`ctl favorite list` 列出收藏、群組（未分組為 null）與 `open`；唯讀模式也可用。群組 G 裡有一個沒開的收藏 F：`ctl agent start claude --favorite F --timeout 60000` 回傳就緒且含 `favorite`；新頁籤出現在群組 G 的 F 底下（不在未分組），焦點不變。F 已開著時再執行一次：新頁籤成為 F 的子頁籤（出現在子頁籤橫向列），仍在群組 G。F 是 tmux 收藏時新頁籤是 tmux 頁籤、agent 正常就緒。`--favorite 不存在` 回 `bad_args` 並列出收藏；`--favorite F --tab x`、`--favorite F --new-session`、`tab new --favorite F --tmux` 回 `bad_args`；唯讀模式回 `forbidden`。`ctl tab new --favorite F -- "echo hi"` 的新頁籤歸在 F 底下；`ctl tab list` 的 `favorite` 欄位正確（子頁籤也是 F 的 id）。
 19. `ctl agent prompt <id> "回答 1+1" --wait --timeout 120000`：agent 收到、回答，指令在回答完成後回 `state:"idle"`。agent 正在跑時再送一次不會報錯。
 20. 讓 agent 停在權限詢問，再 `ctl agent prompt <id> "x"` → `agent_blocked`，且畫面上沒有任何新輸入；`ctl agent wait <id> --until blocked` 能在詢問出現時返回；`ctl agent keys <id> esc` 取消該詢問。
 21. 對自己所在的終端機 `agent prompt`／`agent keys` 回 `bad_args`；對一般 shell 回 `not_found`；`agent keys <id> esc f5` 回 `bad_args` 且 esc 也沒有送出。

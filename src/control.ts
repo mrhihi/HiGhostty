@@ -48,7 +48,7 @@ export const OPS: OpSpec[] = [
   { name: "agent list", write: false, scope: "all", flags: { here: "boolean" }, summary: "列出偵測到 agent 的終端機與狀態 blocked／working／idle（--here 只列呼叫者所在的視窗）" },
   { name: "surface read", write: false, scope: "surface", args: ["id"], flags: { lines: "number", scrollback: "boolean" }, summary: "讀終端機畫面；--lines 只取最後 N 行，--scrollback 含捲動緩衝" },
   { name: "surface wait", write: false, scope: "surface", args: ["id"], flags: { match: "list", regex: "string", lines: "number" }, summary: "等輸出出現（--match 字串可多個、--regex）；檢查最後 --lines 行（預設 200）含捲動緩衝；用 --timeout 限時" },
-  { name: "tab new", write: true, flags: { cwd: "string", tmux: "boolean", focus: "boolean" }, rest: true, summary: "開新頁籤（預設在背景、不搶焦點，--focus 才切過去）；-- 後面是要在 shell 裡執行的命令（--tmux 時改為 tmux 頁籤的啟動命令，命令結束頁籤就關閉）" },
+  { name: "tab new", write: true, flags: { cwd: "string", tmux: "boolean", focus: "boolean", favorite: "string" }, rest: true, summary: "開新頁籤（預設在背景、不搶焦點，--focus 才切過去）；-- 後面是要在 shell 裡執行的命令（--tmux 時改為 tmux 頁籤的啟動命令，命令結束頁籤就關閉）。--favorite 填收藏名稱或 id：新頁籤連結到該收藏（沿用它的 tmux 與環境變數，所以不能加 --tmux）；收藏已在這個視窗開著時成為它的子頁籤" },
   { name: "surface run", write: true, scope: "surface", args: ["id"], rest: true, summary: "在終端機的 shell 提示字元送出一行命令並按 Enter；shell 忙碌時回 busy。-- 後只有一個字詞時視為完整命令列，多個字詞時各自加引號" },
   { name: "surface key", write: true, scope: "surface", args: ["id", "key"], summary: `送出一個按鍵：${KEY_HINT}` },
   { name: "alert raise", write: false, flags: { title: "string", body: "string", option: "list" }, summary: "對使用者發出待處理提示（待處理面板與頁籤上顯示標題、說明與選項）；使用者正在看這個終端機時不會提示。--title 必填" },
@@ -61,8 +61,9 @@ export const OPS: OpSpec[] = [
   { name: "files reveal", write: true, variadic: "path", summary: "在 Finder 顯示檔案（會把 Finder 帶到前景）；相對路徑以呼叫者的目錄為準" },
   { name: "files quicklook", write: true, variadic: "path", summary: "用 Quick Look 預覽檔案給使用者看（會取得視窗的鍵盤焦點，使用者按空白鍵或 Esc 關閉）" },
   { name: "snippet add", write: true, flags: { name: "string", text: "string", scope: "string", keyword: "list" }, summary: "新增指令片段到 ⌘⇧P 面板：--name、--text 必填；--scope global、cwd（呼叫者目前的目錄，預設）或絕對目錄。片段不會自動執行，由使用者在面板選取" },
+  { name: "favorite list", write: false, summary: "列出收藏：id、名稱、群組、路徑，以及在呼叫者視窗開著的實例頁籤 id（open）" },
   { name: "favorite add", write: true, args: ["dir"], flags: { name: "string", group: "string" }, summary: "把目錄加入收藏（不開頁籤）：相對路徑以呼叫者的目錄為準；--name 預設為目錄名稱；--group 填群組名稱或 id，沒填放在未分組。同群組已有同名、同目錄的收藏時不重複新增" },
-  { name: "agent start", write: true, args: ["kind"], flags: { cwd: "string", focus: "boolean", tab: "string", "new-session": "boolean" }, rest: true, summary: `啟動 agent（${AGENT_KINDS.join("、")}）。沒有 --tab 時開新頁籤（預設背景）。--tab 且該頁籤沒有 agent、shell 在提示字元時，在該頁籤聚焦的終端機執行。--new-session 必須搭配 --tab，以該頁籤的「以新 Shell 開新頁籤」開純 shell 再執行（不繼承啟動命令、tmux、環境變數）。等就緒後回傳 surface id；-- 後是傳給 agent 的參數；用 --timeout 限時（預設 30 秒）` },
+  { name: "agent start", write: true, args: ["kind"], flags: { cwd: "string", focus: "boolean", tab: "string", "new-session": "boolean", favorite: "string" }, rest: true, summary: `啟動 agent（${AGENT_KINDS.join("、")}）。沒有 --tab 時開新頁籤（預設背景）。--favorite 填收藏名稱或 id：在該收藏裡開新頁籤（沿用收藏的 tmux 與環境變數；收藏已在這個視窗開著時成為它的子頁籤），不能和 --tab、--new-session 一起用。--tab 且該頁籤沒有 agent、shell 在提示字元時，在該頁籤聚焦的終端機執行。--new-session 必須搭配 --tab，以該頁籤的「以新 Shell 開新頁籤」開純 shell 再執行（不繼承啟動命令、tmux、環境變數）。等就緒後回傳 surface id；-- 後是傳給 agent 的參數；用 --timeout 限時（預設 30 秒）` },
   { name: "agent prompt", write: true, scope: "surface", args: ["id", "text"], flags: { wait: "boolean" }, summary: "對終端機裡的 agent 送出一段 prompt 並按 Enter。agent 正在等人回答（blocked）時回 agent_blocked、什麼都不送；不能對自己送。--wait 等這一輪結束（先觀察到 working 或 blocked，5 秒內沒有回 agent_prompt_stalled），搭配 --timeout" },
   { name: "agent keys", write: true, scope: "surface", args: ["id"], variadic: "key", summary: `對 agent 送出按鍵（依序）：${KEY_HINT}；先全部驗證才送。不能對自己送` },
   { name: "agent wait", write: false, scope: "surface", args: ["id"], flags: { until: "string" }, summary: "等 agent 到 idle／blocked／working（預設 idle 或 blocked）；用 --timeout 限時" },
@@ -82,7 +83,8 @@ export type Claim = "owner" | "part" | "none";
 export const CALLER_GONE = "呼叫者的終端機已不在（可能已關閉）";
 export function claimFor({ op, args, flags }: Parsed, here: { callerHere: boolean; ownsSurface: (id: string) => boolean; ownsTab?: (id: string) => boolean }): Claim {
   // `--tab` is owned by the window that has the tab, even when the caller's terminal is gone.
-  if (op.name === "agent start" && typeof flags.tab === "string") return here.ownsTab?.(flags.tab) ? "owner" : "none";
+  // With --favorite the caller's window answers, and reports the --tab conflict as bad_args.
+  if (op.name === "agent start" && typeof flags.tab === "string" && flags.favorite === undefined) return here.ownsTab?.(flags.tab) ? "owner" : "none";
   switch (op.scope ?? "caller") {
     case "all": return "part";
     case "surface": return here.ownsSurface(args[(op.args?.[0] ?? "").replace(/\?$/, "")] ?? "") ? "owner" : "none";
@@ -95,7 +97,7 @@ export function claimFor({ op, args, flags }: Parsed, here: { callerHere: boolea
 // A window that is not the owner still says why, so a stale caller does not collapse into
 // "target not found". An owner in another window answers first and this reply is ignored.
 export function absentReply(parsed: Parsed): Reply | undefined {
-  if (parsed.op.name === "agent start" && typeof parsed.flags.tab === "string") return errReply("not_found", "找不到這個頁籤");
+  if (parsed.op.name === "agent start" && typeof parsed.flags.tab === "string" && parsed.flags.favorite === undefined) return errReply("not_found", "找不到這個頁籤");
   if ((parsed.op.scope ?? "caller") === "caller") return errReply("not_found", CALLER_GONE);
   return undefined;
 }
@@ -308,6 +310,34 @@ export function favoriteInput(flags: Parsed["flags"]): { ok: true; input: Favori
 // An existing favorite that is exactly this directory with this name in this group (no groupId = ungrouped).
 export function sameFavorite<T extends { name: string; groupId?: string; tab: { paths: string[] } }>(favorites: T[], dir: string, name: string, groupId: string | undefined): T | undefined {
   return favorites.find((item) => item.name === name && (item.groupId || "") === (groupId || "") && item.tab.paths.length === 1 && item.tab.paths[0] === dir);
+}
+
+// `--favorite` opens a tab linked to a favorite, with the favorite's own tmux setting and
+// workspace, so it cannot also target an existing tab, a new shell, or force tmux.
+export function favoriteTargetProblem(opName: string, flags: Parsed["flags"]): string | undefined {
+  if (flags.favorite === undefined) return undefined;
+  if (typeof flags.favorite !== "string" || !flags.favorite.trim()) return "--favorite 不可空白";
+  if (opName === "agent start" && flags.tab !== undefined) return "--favorite 不能和 --tab 一起用";
+  if (opName === "agent start" && flags["new-session"] === true) return "--favorite 不能和 --new-session 一起用";
+  if (opName === "tab new" && flags.tmux === true) return "--favorite 沿用收藏的 tmux 設定，不能再加 --tmux";
+  return undefined;
+}
+// `favorite list`: group is the folder name (null when ungrouped); open lists this window's
+// root tabs linked to the favorite (sub-tabs carry the same favoriteId and are left out).
+export function favoriteListResult(
+  favorites: { id: string; name: string; groupId?: string; tab: { paths: string[] } }[],
+  folders: { id: string; name: string }[],
+  tabs: { id: string; favoriteId?: string; parentId?: string }[],
+) {
+  return {
+    favorites: favorites.map((item) => ({
+      id: item.id,
+      name: item.name,
+      group: folders.find((folder) => folder.id === item.groupId)?.name ?? null,
+      path: item.tab.paths[0] ?? null,
+      open: tabs.filter((tab) => !tab.parentId && tab.favoriteId === item.id).map((tab) => tab.id),
+    })),
+  };
 }
 
 // `agent start <kind> -- args…`: the shell line that launches it (each word quoted).

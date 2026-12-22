@@ -55,7 +55,7 @@ import { buildRules, formatRuleError, type CompiledRules, type Prompt } from "./
 import builtinRules from "./prompt-rules.json?raw";
 import { formatEnv, normalizeEnv, parseEnv, sameEnv, type Env } from "./tab-env";
 import { newSessionName, restorable, tmuxCommand, validSession, withProgramDir, withProgramPath } from "./tmux";
-import { absentReply, agentCommand, agentInShell, alertInput, authorize, claimFor, favoriteInput, sameFavorite, commandLine, confirmedState, keysProblem, promptProblem, PROMPT_STALL_MS, shellPromptReady, startReady, commandProblem, errReply, findMatch, isShellName, usage, validKey, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, snippetInput, statusText, tailLines, waitLimit, waitSatisfied, WAIT_STATES, type Claim, type ControlMode, type Parsed, type Reply } from "./control";
+import { absentReply, agentCommand, agentInShell, alertInput, authorize, claimFor, favoriteInput, favoriteListResult, favoriteTargetProblem, sameFavorite, commandLine, confirmedState, keysProblem, promptProblem, PROMPT_STALL_MS, shellPromptReady, startReady, commandProblem, errReply, findMatch, isShellName, usage, validKey, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, snippetInput, statusText, tailLines, waitLimit, waitSatisfied, WAIT_STATES, type Claim, type ControlMode, type Parsed, type Reply } from "./control";
 import { initTooltips } from "./tooltip";
 import { cycleMember, groupState, lastViewedMember, subTabLabel, type GroupState } from "./subtabs";
 import { renderSubtabBar } from "./subtab-bar";
@@ -1534,9 +1534,9 @@ function favoriteMenuItems(item: WorkspaceFavorite): MenuEntry[] {
     { text: t("app.duplicateTab"), action: () => openFavorite(item, true) },
     { text: t("app.cloneTab"), action: () => copyFavorite(item).catch(notify) },
     { text: t("app.shellNewTab"), action: () => favoriteShellTab(item) },
-    { text: t("app.copyPath"), action: () => navigator.clipboard.writeText((existingFavoriteTab(item) && surfaces.get(existingFavoriteTab(item)!.focused)?.cwd) || item.tab.paths[0] || defaultPath()).then(() => notify(t("app.pathCopied"))).catch(notify) },
+    { text: t("app.copyPath"), action: () => navigator.clipboard.writeText(favoritePath(item)).then(() => notify(t("app.pathCopied"))).catch(notify) },
     { item: "Separator" },
-    ...launchMenuItems((existingFavoriteTab(item) && surfaces.get(existingFavoriteTab(item)!.focused)?.cwd) || item.tab.paths[0] || defaultPath(), favoriteLaunchOptions(item)),
+    ...launchMenuItems(favoritePath(item), favoriteLaunchOptions(item)),
     { item: "Separator" },
     { text: t("app.editFavoriteEllipsis"), action: () => editFavorite(item) },
   ];
@@ -1545,6 +1545,11 @@ function favoriteMenuItems(item: WorkspaceFavorite): MenuEntry[] {
 // The new tab belongs to the source's workspace: a child of its open instance (same group/favorite),
 // or, for a favorite that is not open yet, a new instance linked to the favorite.
 const existingFavoriteTab = (item: WorkspaceFavorite) => recentFavoriteInstance(tabs, item.id, recentFavoriteInstances.get(item.id));
+// Where a favorite launches: its open instance's focused directory, else its first saved path.
+function favoritePath(item: WorkspaceFavorite) {
+  const existing = existingFavoriteTab(item);
+  return (existing && surfaces.get(existing.focused)?.cwd) || item.tab.paths[0] || defaultPath();
+}
 function tabLaunchOptions(tab: Tab) {
   const root = rootOf(tab), favorite = favoriteOf(root), config = favorite?.tab ?? root;
   return { parentId: root.id, favoriteId: favorite?.id ?? root.favoriteId, commandInShell: config.commandInShell, env: config.env, tmux: !!config.tmux, tmuxHideStatus: !!config.tmuxHideStatus };
@@ -3347,6 +3352,12 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
   const here = flags.here === true;
   // `--here` keeps only the window the caller is in; other windows contribute nothing.
   const visibleTabs = here && !ctx.caller ? [] : tabs;
+  // `--favorite <name or id>` on agent start / tab new.
+  const favoriteProblem = favoriteTargetProblem(op.name, flags);
+  if (favoriteProblem) return errReply("bad_args", favoriteProblem);
+  const favoriteQuery = typeof flags.favorite === "string" ? flags.favorite.trim() : undefined;
+  const favorite = favoriteQuery === undefined ? undefined : findFavoriteByQuery(favorites, favoriteQuery);
+  if (favoriteQuery !== undefined && !favorite) return errReply("bad_args", `找不到收藏「${favoriteQuery}」；可用：${favorites.map((item) => item.name).join("、") || "（沒有收藏）"}`);
   const describe = (id: string) => ({ id, cwd: surfaces.get(id)?.cwd, title: surfaces.get(id)?.title, exited: !!surfaces.get(id)?.exited, tmux: !!surfaces.get(id)?.tmuxSession, caller: id === ctx.caller });
   switch (op.name) {
     case "ping": return okReply({ pong: true, mode: ctx.mode });
@@ -3356,7 +3367,7 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
     }
     case "help": return okReply(helpResult());
     case "window list": return okReply({ focused: document.hasFocus(), tabs: tabs.length, active: active?.id, caller: !!ctx.caller });
-    case "tab list": return okReply({ tabs: visibleTabs.map((tab) => ({ id: tab.id, title: tabName(tab), active: tab === active, surfaces: leaves(tab.tree).map(describe) })) });
+    case "tab list": return okReply({ tabs: visibleTabs.map((tab) => ({ id: tab.id, title: tabName(tab), active: tab === active, favorite: rootOf(tab).favoriteId ?? null, surfaces: leaves(tab.tree).map(describe) })) });
     case "agent list": {
       const owners = new Map(visibleTabs.flatMap((tab) => leaves(tab.tree).map((id) => [id, tab] as const)));
       const ids = [...owners.keys()].filter((id) => !surfaces.get(id)?.exited);
@@ -3394,7 +3405,11 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
       const background = flags.focus !== true;
       let opened: { surface: string; tab?: string };
       let started: "shell" | "new-shell" | undefined;
-      if (!tabId) {
+      if (favorite) {
+        // Same path as the favorite's quick-launch menu: linked to the favorite (a sub-tab when it is open), its tmux and env carry over.
+        const cwd = typeof flags.cwd === "string" ? flags.cwd : favoritePath(favorite);
+        opened = await newSurface(cwd, undefined, undefined, { ...favoriteLaunchOptions(favorite), command: made.line, commandInShell: true, background });
+      } else if (!tabId) {
         const cwd = typeof flags.cwd === "string" ? flags.cwd : (ctx.caller && surfaces.get(ctx.caller)?.cwd) || homePath || "~";
         opened = await newSurface(cwd, undefined, undefined, { command: made.line, commandInShell: true, background });
       } else {
@@ -3431,7 +3446,7 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
         return done ? seen : undefined;
       });
       if (!ready) return errReply("timeout", `逾時：${started ? "命令已送出" : "頁籤已開啟"}（surface ${opened.surface}），但 agent 還沒就緒；可用 surface read 查看`);
-      return okReply({ ...opened, window: win.label, agent: ready.screen.agent, state: ready.state, ready: ready.state === "idle", ...(started ? { started } : {}) });
+      return okReply({ ...opened, window: win.label, agent: ready.screen.agent, state: ready.state, ready: ready.state === "idle", ...(started ? { started } : {}), ...(favorite ? { favorite: favorite.id } : {}) });
     }
     case "agent prompt": {
       if (args.id === ctx.caller) return errReply("bad_args", "不能對自己所在的終端機送 prompt");
@@ -3536,6 +3551,7 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
       const saved = await snippets.store.save(made.input).catch(() => snippets.store.save(made.input));
       return okReply({ id: saved.id, name: saved.name, scope: saved.scope, created: true });
     }
+    case "favorite list": return okReply(favoriteListResult(favorites, folders, tabs));
     case "favorite add": {
       const made = favoriteInput(flags);
       if (!made.ok) return made.reply;
@@ -3553,9 +3569,17 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
       const line = rest.length ? commandLine(rest) : "";
       const problem = line ? commandProblem(line) : undefined;
       if (problem) return errReply("bad_args", problem);
+      const background = flags.focus !== true;
+      if (favorite) {
+        // Like the favorite's quick-launch menu; a tmux favorite runs the command as the tmux start command.
+        const options = favoriteLaunchOptions(favorite);
+        const cwd = typeof flags.cwd === "string" ? flags.cwd : favoritePath(favorite);
+        // An empty command (not undefined) keeps an open instance's startup command from carrying over: no command = a shell.
+        const opened = await newSurface(cwd, undefined, undefined, { ...options, command: line, commandInShell: !!line && !options.tmux, background });
+        return okReply({ ...opened, window: win.label, background, favorite: favorite.id });
+      }
       const cwd = typeof flags.cwd === "string" ? flags.cwd : (ctx.caller && surfaces.get(ctx.caller)?.cwd) || homePath || "~";
       const tmux = flags.tmux === true;
-      const background = flags.focus !== true;
       const opened = await newSurface(cwd, undefined, undefined, { command: line || undefined, commandInShell: !!line && !tmux, tmux, background });
       return okReply({ ...opened, window: win.label, background });
     }
