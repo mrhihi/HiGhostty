@@ -116,6 +116,18 @@ static bool nativeAction(ghostty_app_t app, ghostty_target_s target, ghostty_act
 // UI 字串由前端 (i18n) 透過 set-strings 推入；沒有就用英文 fallback。
 static NSDictionary<NSString *,NSString *> *uiStrings;
 static NSString *L(NSString *key,NSString *fallback){NSString *v=uiStrings[key];return v.length?v:fallback;}
+// 相對路徑先從 cwd 找，找不到再逐層往上到 git repo 根目錄（agent 常寫從根目錄算起的路徑）；不在 repo 裡就只看 cwd。
+static NSArray<NSString *> *HGPathBases(NSString *cwd) {
+    if(!cwd.length)return @[];
+    NSMutableArray<NSString *> *bases=[NSMutableArray array];
+    for(NSString *dir=cwd.stringByStandardizingPath;dir.isAbsolutePath;dir=dir.stringByDeletingLastPathComponent){
+        [bases addObject:dir];
+        // worktree 與 submodule 的 .git 是檔案，所以只看存在與否。
+        if([NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:@".git"]])return bases;
+        if([dir isEqualToString:@"/"])break;
+    }
+    return @[cwd];
+}
 // 終端機文字裡的檔案路徑（右鍵選單、⌘點擊）：存在才回傳絕對路徑；網址等其他 scheme 回 nil。
 // 依序試原字串、去掉結尾標點、再去掉結尾的 :行(:欄)，最後才去 #錨點與解百分比編碼；先存在的勝出，避免誤砍真實檔名。
 static NSString *HGResolveTerminalPath(NSString *text,NSString *cwd,BOOL *isDir) {
@@ -140,12 +152,23 @@ static NSString *HGResolveTerminalPath(NSString *text,NSString *cwd,BOOL *isDir)
             [candidates addObject:plain];
             NSString *decoded=plain.stringByRemovingPercentEncoding;if(decoded)[candidates addObject:decoded];
         }
+        NSString *(^existing)(NSString *)=^NSString *(NSString *path){
+            path=path.stringByStandardizingPath;
+            return [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:isDir]?path:nil;
+        };
+        NSMutableArray<NSString *> *relative=[NSMutableArray array];
         for(NSString *candidate in candidates){
             if(!candidate.length)continue;
             NSString *path=candidate.stringByExpandingTildeInPath;
-            if(!path.isAbsolutePath){if(!cwd.length)continue;path=[cwd stringByAppendingPathComponent:path];}
-            path=path.stringByStandardizingPath;
-            if([NSFileManager.defaultManager fileExistsAtPath:path isDirectory:isDir])return path;
+            if(!path.isAbsolutePath){[relative addObject:path];continue;}
+            NSString *found=existing(path);if(found)return found;
+        }
+        if(!relative.count)return nil;
+        NSArray<NSString *> *bases=HGPathBases(cwd);
+        for(NSString *base in bases)for(NSString *path in relative){
+            // ../ 開頭明確是從 cwd 算起，往上層套用會跑出 repo。
+            if(base!=bases.firstObject&&[path hasPrefix:@".."])continue;
+            NSString *found=existing([base stringByAppendingPathComponent:path]);if(found)return found;
         }
     } @catch(NSException *exception) {}
     return nil;

@@ -69,7 +69,7 @@
 - **候選文字**：右鍵前先 `mouseMoved:` 更新游標位置，依序試下列四者，第一個解析得到存在路徑的勝出（`pathUnderMouse:isDir:`）：已知的 hover 連結（按住 ⌘ 時 `MOUSE_OVER_LINK` 存進 `hoverLink`）；選取內容（`ghostty_surface_has_selection`）；游標下的連結目標（`linkAtEvent:`，見下）；游標下的字（`ghostty_surface_quicklook_word`，一律取游標下的字，不看選取）。所以選取的是存在路徑時以選取為準，殘留一段非路徑的選取也不影響在別處路徑上右鍵。
 - **連結目標**（`linkAtEvent:`）：Claude CLI 等 TUI 用 OSC 8 輸出連結，畫面上只有標籤（例如「委託面試的示意圖」），路徑要向 Ghostty 查。Ghostty 只在 ⌘ 按住時查；程式接管滑鼠（mouse reporting）時還要加 ⇧，沒接管時加 ⇧ 反而比對不到，所以依 `ghostty_surface_mouse_captured` 決定帶哪些修飾鍵。座標沒變的 `mouse_pos` 會被忽略，因此先移到畫面外再移回，查完再以真實修飾鍵做一次還原。程式若用 `ESC[>1s` 接管 ⇧ 就查不到，退回游標下的字。tmux 預設不把 OSC 8 傳到外層，tmux 頁籤只認得畫面上寫出的路徑。
 - **點擊不攔截**：程式接管滑鼠時，點擊與 ⌘點擊都交給該程式（Claude 會把工作目錄內的檔案開在對話右側），HiGhostty 只在右鍵選單提供檔案操作。
-- **解析**（`HGResolveTerminalPath`）：去頭尾空白與成對引號／反引號；`file://` 轉路徑，其他含 `://` 的回 nil；依序試原字串、去掉結尾 `.,;:)]`、再去掉結尾 `:行(:欄)`、最後去掉 `#錨點`（`a.ts#L12`）與解百分比編碼（`my%20file.md`），先存在的勝出；`~` 展開，相對路徑接該終端機的 `cwd`（tmux 頁籤是 tmux client 的目錄，不一定是內層 pane 的）。不存在就不出現選單項目。
+- **解析**（`HGResolveTerminalPath`）：去頭尾空白與成對引號／反引號；`file://` 轉路徑，其他含 `://` 的回 nil；依序試原字串、去掉結尾 `.,;:)]`、再去掉結尾 `:行(:欄)`、最後去掉 `#錨點`（`a.ts#L12`）與解百分比編碼（`my%20file.md`），先存在的勝出；`~` 展開，相對路徑先接該終端機的 `cwd`（tmux 頁籤是 tmux client 的目錄，不一定是內層 pane 的），找不到再逐層往上到 git repo 根目錄（`HGPathBases`，最近的一層勝出），因為 agent 常寫從根目錄算起的路徑；不在 repo 裡只看 `cwd`，`../` 開頭的也不往上找。不存在就不出現選單項目。
 - **動作**：「HiGhostty 預覽」送 `open-path` 事件，`main.ts` 用 `showPreview`（獨立預覽視窗開著就進視窗，否則浮層右半新增頁籤）；Quick Look、Finder、預設 App 直接呼叫 `files.m` 的 `HGFilesCommand`（`files-quicklook`／`files-reveal`／`files-open`），不另寫一份；Quick Look 的事件回呼只轉送 `quicklook-closed`（檔案面板靠它重設狀態），丟掉 `quicklook-key`，方向鍵不會移動檔案面板的選取。
 - 選單字串是 `native.*`，與 `bridge.m` 其他 `L(@"native.…")` 字串一起放在 `src/locales/*/native.json`。
 
@@ -83,6 +83,7 @@
 7. 在 vim／tmux 中右鍵與一般點擊行為不變。
 8. 不進 tmux 直接跑 Claude CLI（全螢幕模式），請它輸出以文字為標籤的連結：專案內相對路徑、`../` 專案外圖片、絕對路徑、`a.ts#L12`、含空白檔名。逐一右鍵都有檔案五項，且「在 HiGhostty 預覽中開啟」開對檔案；同一個連結連續右鍵兩次都有效；資料夾連結兩項；不存在的檔案、`https://` 連結、一般文字沒有檔案項目。
 9. 承上，點擊、⌘點擊、拖曳選字、滾輪、hover 底線都由 Claude 照常處理；關閉選單後游標與連結底線沒有殘留。
+10. 在 repo 的子目錄開終端機，右鍵從 repo 根目錄算起的路徑（例如在 `src/` 裡右鍵 `docs/preview.md`）→ 出現檔案五項並開對檔案；子目錄有同名檔案時開子目錄的；不在 git repo 的目錄不往上找。
 
 ## 狀態與權限
 
