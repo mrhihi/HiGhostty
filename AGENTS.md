@@ -80,6 +80,7 @@
 - Markdown 一定要經 `DOMPurify.sanitize`；連結只處理 http(s) 與 `.md`，其餘忽略。
 - `tab.preview` 只存在記憶體，不寫進 session／收藏；`ctl preview *` 維持 `write: false`，並保持不搶焦點。
 - 預覽窗（浮層右半與獨立視窗）都有頁籤列，可合併最多 3 格（三欄／三列）並交換順序；獨立視窗是單一視窗（label `preview-viewer`）。頁籤與分格規則只放 `src/preview-tabs.ts` 並補 `tests/preview-tabs.test.mjs`，DOM 只放 `src/preview-tabs-view.ts`（兩個宿主共用）。`PreviewState` 是 `{ tabs }`（左右比例是全域的 `files-preview-ratio`），檔案路徑用 `previewPath()` 取。彈出是整個預覽搬進視窗，視窗存在時所有「開啟預覽」都走 `showPreview` 進視窗頁籤；放回用 `showPreviewInline`，不可再繞回視窗。`createPreviewView` 會有多個實例，不可依賴固定 id；關閉分格要呼叫 `dispose()`。
+- 終端機裡的檔案路徑（右鍵選單、⌘點擊）由 `bridge.m` 的 `HGResolveTerminalPath` 解析、送 `open-path` 事件走 `showPreview`；Quick Look／Finder／預設 App 重用 `files.m` 的 `HGFilesCommand`。改這段先讀 `docs/preview.md` 的「終端機路徑」。
 - 改完照 `docs/preview.md` 的驗收清單實機操作。
 
 ## 多國語系（`src/i18n.ts`、`src/i18n-runtime.ts`、`src/locales/`、`src-tauri/src/locales.rs`）

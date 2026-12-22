@@ -2688,6 +2688,15 @@ async function handleEvent(event: NativeEvent) {
     case "browse":
       await filesPanel.toggle();
       break;
+    case "open-path": {
+      // Terminal right-click menu / ⌘-click on a file path: preview it like the files panel does.
+      const tab = event.id ? tabFor(event.id) : undefined;
+      if (tab && event.path) {
+        const where = await showPreview(tab, event.path);
+        if (where === "inline" && tab !== active && tab.preview) await activate(tab);
+      }
+      break;
+    }
     case "quicklook-key":
     case "quicklook-closed":
     case "files-drag-ended":

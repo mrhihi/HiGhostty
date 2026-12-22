@@ -116,6 +116,40 @@ static bool nativeAction(ghostty_app_t app, ghostty_target_s target, ghostty_act
 // UI 字串由前端 (i18n) 透過 set-strings 推入；沒有就用英文 fallback。
 static NSDictionary<NSString *,NSString *> *uiStrings;
 static NSString *L(NSString *key,NSString *fallback){NSString *v=uiStrings[key];return v.length?v:fallback;}
+// 終端機文字裡的檔案路徑（右鍵選單、⌘點擊）：存在才回傳絕對路徑；網址等其他 scheme 回 nil。
+// 依序試原字串、去掉結尾標點、再去掉結尾的 :行(:欄)，最後才去 #錨點與解百分比編碼；先存在的勝出，避免誤砍真實檔名。
+static NSString *HGResolveTerminalPath(NSString *text,NSString *cwd,BOOL *isDir) {
+    @try {
+        NSString *(^unquote)(NSString *)=^NSString *(NSString *s){
+            while(s.length>=2){unichar a=[s characterAtIndex:0];if(a==[s characterAtIndex:s.length-1]&&(a=='"'||a=='\''||a=='`'))s=[s substringWithRange:NSMakeRange(1,s.length-2)];else break;}
+            return s;
+        };
+        NSString *p=unquote([text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
+        if([p hasPrefix:@"file://"])p=[NSURL URLWithString:p].path;
+        else if([p containsString:@"://"])return nil;
+        if(!p.length)return nil;
+        NSString *bare=p;while(bare.length&&[@".,;:)]" containsString:[bare substringFromIndex:bare.length-1]])bare=[bare substringToIndex:bare.length-1];
+        bare=unquote(bare); // "src/a.ts", 這種引號後面接標點的
+        NSMutableArray<NSString *> *candidates=[NSMutableArray arrayWithObjects:p,bare,nil];
+        NSRange line=[bare rangeOfString:@"(:[0-9]+){1,2}$" options:NSRegularExpressionSearch];
+        if(line.location!=NSNotFound)[candidates addObject:[bare substringToIndex:line.location]];
+        // 連結目標（OSC 8）才常見的寫法：結尾 #錨點（a.ts#L12）、百分比編碼（my%20file.md）。
+        for(NSString *candidate in candidates.copy){
+            NSRange hash=[candidate rangeOfString:@"#"];
+            NSString *plain=hash.location==NSNotFound?candidate:[candidate substringToIndex:hash.location];
+            [candidates addObject:plain];
+            NSString *decoded=plain.stringByRemovingPercentEncoding;if(decoded)[candidates addObject:decoded];
+        }
+        for(NSString *candidate in candidates){
+            if(!candidate.length)continue;
+            NSString *path=candidate.stringByExpandingTildeInPath;
+            if(!path.isAbsolutePath){if(!cwd.length)continue;path=[cwd stringByAppendingPathComponent:path];}
+            path=path.stringByStandardizingPath;
+            if([NSFileManager.defaultManager fileExistsAtPath:path isDirectory:isDir])return path;
+        }
+    } @catch(NSException *exception) {}
+    return nil;
+}
 @interface HGSurface : NSView <NSTextInputClient>
 @property ghostty_surface_t surface;
 
@@ -141,6 +175,7 @@ static NSString *L(NSString *key,NSString *fallback){NSString *v=uiStrings[key];
 // Area (in this view's coordinates) hidden so the web overlay beneath shows through.
 @property (weak) NSView *dragWeb; // WebView currently receiving a forwarded drag
 @property (copy) NSArray<NSValue *> *cutouts; // overlay holes (disjoint), view coordinates
+@property (copy) NSString *hoverLink; // 游標下的連結（MOUSE_OVER_LINK），右鍵選單判斷路徑用
 
 @end
 @implementation HGSurface
@@ -253,6 +288,14 @@ static NSView *findWebView(NSView *view); // defined below
     if(!_surface)return nil;
     [self.window makeFirstResponder:self];
     NSMenu *menu=[NSMenu new];menu.autoenablesItems=NO;
+    [self mouseMoved:event];
+    BOOL isDir=NO;NSString *path=[self pathUnderMouse:event isDir:&isDir];
+    if(path){
+        NSArray *entries=isDir?@[@[L(@"native.revealInFinder",@"Show in Finder"),@"revealPath:"],@[L(@"native.copyPath",@"Copy Path"),@"copyPath:"]]
+            :@[@[L(@"native.openInPreview",@"Open in HiGhostty Preview"),@"previewPath:"],@[L(@"native.quickLook",@"Quick Look"),@"quickLookPath:"],@[L(@"native.openWithDefault",@"Open with Default App"),@"openPath:"],@[L(@"native.revealInFinder",@"Show in Finder"),@"revealPath:"],@[L(@"native.copyPath",@"Copy Path"),@"copyPath:"]];
+        for(NSArray *entry in entries){NSMenuItem *item=[[NSMenuItem alloc] initWithTitle:entry[0] action:NSSelectorFromString(entry[1]) keyEquivalent:@""];item.target=self;item.representedObject=path;[menu addItem:item];}
+        [menu addItem:NSMenuItem.separatorItem];
+    }
     for(NSArray *entry in @[@[L(@"native.copy",@"Copy"),NSStringFromSelector(@selector(copy:))],@[L(@"native.paste",@"Paste"),NSStringFromSelector(@selector(paste:))],@[L(@"native.selectAll",@"Select All"),NSStringFromSelector(@selector(selectAll:))],@[L(@"native.clearScreen",@"Clear Screen"),NSStringFromSelector(@selector(clearScreen:))]]){
         NSMenuItem *item=[[NSMenuItem alloc] initWithTitle:entry[0] action:NSSelectorFromString(entry[1]) keyEquivalent:@""];item.target=self;[menu addItem:item];
     }
@@ -261,6 +304,47 @@ static NSView *findWebView(NSView *view); // defined below
     NSMenu *submenu=[NSMenu new];NSMenuItem *markdown=[[NSMenuItem alloc] initWithTitle:@"Markdown…" action:@selector(exportAsMarkdown:) keyEquivalent:@""];markdown.target=self;[submenu addItem:markdown];NSMenuItem *pdf=[[NSMenuItem alloc] initWithTitle:@"PDF…" action:@selector(exportAsPDF:) keyEquivalent:@""];pdf.target=self;[submenu addItem:pdf];export.submenu=submenu;[menu addItem:export];
     return menu;
 }
+// 查游標下的連結目標，不需要使用者按 ⌘（Claude CLI 等 TUI 的 OSC 8 連結，畫面上只有標籤、看不到路徑）。
+// Ghostty 只在 ⌘ 按住時查連結，程式接管滑鼠時還要加 ⇧ 才查；座標沒變的移動會被忽略，所以先移出畫面再移回。
+// MOUSE_OVER_LINK 在 mouse_pos 內同步回呼，返回時 hoverLink 已更新。
+- (NSString *)linkAtEvent:(NSEvent *)event {
+    NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
+    ghostty_input_mods_e probe=ghostty_surface_mouse_captured(_surface)?(GHOSTTY_MODS_SUPER|GHOSTTY_MODS_SHIFT):GHOSTTY_MODS_SUPER;
+    ghostty_input_mods_e actual=mods(event.modifierFlags);
+    self.hoverLink=nil;
+    ghostty_surface_mouse_pos(_surface,-10,-10,probe);
+    ghostty_surface_mouse_pos(_surface,p.x,p.y,probe);
+    NSString *link=self.hoverLink;
+    ghostty_surface_mouse_pos(_surface,-10,-10,actual);
+    ghostty_surface_mouse_pos(_surface,p.x,p.y,actual);
+    self.hoverLink=nil;
+    return link;
+}
+// 右鍵處的路徑：依序試已知的 hover 連結、選取內容、游標下的連結目標、游標下的字，第一個解析得到存在路徑的勝出
+// （殘留一段無關選取時，在別處的路徑上右鍵仍有效）。
+- (NSString *)pathUnderMouse:(NSEvent *)event isDir:(BOOL *)isDir {
+    NSString *path=HGResolveTerminalPath(self.hoverLink,self.cwd,isDir);
+    if(!path&&ghostty_surface_has_selection(_surface))path=HGResolveTerminalPath(self.accessibilitySelectedText,self.cwd,isDir);
+    if(!path)path=HGResolveTerminalPath([self linkAtEvent:event],self.cwd,isDir);
+    if(path)return path;
+    // quicklook_word 一律取游標下的字（不看選取）。
+    ghostty_text_s text={0};if(!ghostty_surface_quicklook_word(_surface,&text))return nil;
+    NSString *word=[[NSString alloc] initWithBytes:text.text length:text.text_len encoding:NSUTF8StringEncoding];
+    ghostty_surface_free_text(_surface,&text);
+    return HGResolveTerminalPath(word,self.cwd,isDir);
+}
+- (void)previewPath:(NSMenuItem *)sender { emit(_owner,@{@"type":@"open-path",@"id":self.identifier,@"path":sender.representedObject}); }
+// Quick Look／打開／Finder 沿用檔案面板的實作（files.m）。只轉送 quicklook-closed（檔案面板靠它重設 Quick Look 狀態），
+// 丟掉 quicklook-key，方向鍵才不會去移動檔案面板的選取。
+- (void)filesCommand:(NSString *)op path:(NSString *)path {
+    NSString *owner=_owner;
+    NSDictionary *result=HGFilesCommand(self.window,@{@"op":op,@"paths":@[path]},^(NSDictionary *event){if([event[@"type"] isEqualToString:@"quicklook-closed"])emit(owner,event);});
+    if(result[@"error"])emit(_owner,@{@"type":@"warning",@"message":result[@"error"]});
+}
+- (void)quickLookPath:(NSMenuItem *)sender { [self filesCommand:@"files-quicklook" path:sender.representedObject]; }
+- (void)openPath:(NSMenuItem *)sender { [self filesCommand:@"files-open" path:sender.representedObject]; }
+- (void)revealPath:(NSMenuItem *)sender { [self filesCommand:@"files-reveal" path:sender.representedObject]; }
+- (void)copyPath:(NSMenuItem *)sender { [NSPasteboard.generalPasteboard clearContents];[NSPasteboard.generalPasteboard setString:sender.representedObject forType:NSPasteboardTypeString]; }
 - (void)clearScreen:(id)sender { [self runBinding:"clear_screen"]; }
 - (NSRange)accessibilitySelectedTextRange { return self.selectedRange; }
 - (NSString *)accessibilitySelectedText {
@@ -789,11 +873,17 @@ static bool nativeAction(ghostty_app_t app,ghostty_target_s target,ghostty_actio
         case GHOSTTY_ACTION_COLOR_CHANGE:emit(owner,@{@"type":@"color",@"kind":@(action.action.color_change.kind),@"color":[NSString stringWithFormat:@"#%02x%02x%02x",action.action.color_change.r,action.action.color_change.g,action.action.color_change.b]});return true;
         case GHOSTTY_ACTION_MOUSE_SHAPE:if(action.action.mouse_shape==GHOSTTY_MOUSE_SHAPE_TEXT)[NSCursor.IBeamCursor set];else if(action.action.mouse_shape==GHOSTTY_MOUSE_SHAPE_POINTER)[NSCursor.pointingHandCursor set];else [NSCursor.arrowCursor set];return true;
         case GHOSTTY_ACTION_MOUSE_VISIBILITY:[NSCursor setHiddenUntilMouseMoves:action.action.mouse_visibility==GHOSTTY_MOUSE_HIDDEN];return true;
-        case GHOSTTY_ACTION_MOUSE_OVER_LINK:return true;
+        case GHOSTTY_ACTION_MOUSE_OVER_LINK:surface.hoverLink=action.action.mouse_over_link.len?[[NSString alloc] initWithBytes:action.action.mouse_over_link.url length:action.action.mouse_over_link.len encoding:NSUTF8StringEncoding]:nil;return true;
         case GHOSTTY_ACTION_RENDER:if(surface.surface)ghostty_surface_draw(surface.surface);return true;
         case GHOSTTY_ACTION_SCROLLBAR:return true;
         case GHOSTTY_ACTION_RING_BELL:NSBeep();emit(owner,@{@"type":@"bell",@"id":identifier});return true;
-        case GHOSTTY_ACTION_OPEN_URL:{NSString *url=[[NSString alloc] initWithBytes:action.action.open_url.url length:action.action.open_url.len encoding:NSUTF8StringEncoding];NSURL *u=[NSURL URLWithString:url];if(u)[NSWorkspace.sharedWorkspace openURL:u];return true;}
+        case GHOSTTY_ACTION_OPEN_URL:{
+            NSString *url=[[NSString alloc] initWithBytes:action.action.open_url.url length:action.action.open_url.len encoding:NSUTF8StringEncoding];
+            // ⌘點擊：檔案開 HiGhostty 預覽、資料夾在 Finder 顯示，其餘（網址）照舊交給系統。
+            BOOL isDir=NO;NSString *path=HGResolveTerminalPath(url,surface.cwd,&isDir);
+            if(path&&!isDir){emit(owner,@{@"type":@"open-path",@"id":identifier,@"path":path});return true;}
+            if(path){[NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];return true;}
+            NSURL *u=url?[NSURL URLWithString:url]:nil;if(u)[NSWorkspace.sharedWorkspace openURL:u];return true;}
         case GHOSTTY_ACTION_DESKTOP_NOTIFICATION:{
             UNMutableNotificationContent *content=[UNMutableNotificationContent new];content.title=str(action.action.desktop_notification.title);content.body=str(action.action.desktop_notification.body);
             emit(owner,@{@"type":@"notify",@"id":identifier,@"title":content.title,@"body":content.body});

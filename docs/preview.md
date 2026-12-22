@@ -61,6 +61,29 @@
 - 影片（.mp4／.m4v／.mov／.webm，WKWebView 能播的格式）：`previewKind` 回 `video`，不讀檔內容，只用 `preview_stat` 取 stamp；`renderVideo`（`preview-render.ts`）放 `<video controls>`，來源是 `hgpage://` 協定（同一個 `serve_page`，支援 `Range` 請求、每次最多回 8 MB 的 206，所以可拖曳進度、不整檔載入）。CSP 為此加了 `media-src hgpage:`。播不出來（mkv／avi 等或編碼不支援）顯示提示。檔案被改動時重載（播放位置不保留）。沒有 A±／欄寬／主題／PDF 鈕。
 - 圖片：png／jpg／gif／webp／svg／bmp／ico，上限 15 MB，以 data URL 傳到前端。
 
+## 終端機路徑（右鍵選單、⌘點擊）
+
+- **入口**（`bridge.m`）：
+  - 右鍵（`menuForEvent`）：游標下（或選取）的文字是存在的路徑時，選單最上方多出一組項目後接分隔線。檔案：在 HiGhostty 預覽中開啟／Quick Look／用預設 App 開啟／在 Finder 中顯示／拷貝路徑；資料夾：在 Finder 中顯示／拷貝路徑。
+  - ⌘點擊（`GHOSTTY_ACTION_OPEN_URL`）：檔案開 HiGhostty 預覽、資料夾在 Finder 顯示，其餘（網址）照舊 `openURL`。只有 Ghostty 判定為連結的文字才會觸發。單純左鍵不變（留給選取與 vim／tmux）。
+- **候選文字**：右鍵前先 `mouseMoved:` 更新游標位置，依序試下列四者，第一個解析得到存在路徑的勝出（`pathUnderMouse:isDir:`）：已知的 hover 連結（按住 ⌘ 時 `MOUSE_OVER_LINK` 存進 `hoverLink`）；選取內容（`ghostty_surface_has_selection`）；游標下的連結目標（`linkAtEvent:`，見下）；游標下的字（`ghostty_surface_quicklook_word`，一律取游標下的字，不看選取）。所以選取的是存在路徑時以選取為準，殘留一段非路徑的選取也不影響在別處路徑上右鍵。
+- **連結目標**（`linkAtEvent:`）：Claude CLI 等 TUI 用 OSC 8 輸出連結，畫面上只有標籤（例如「委託面試的示意圖」），路徑要向 Ghostty 查。Ghostty 只在 ⌘ 按住時查；程式接管滑鼠（mouse reporting）時還要加 ⇧，沒接管時加 ⇧ 反而比對不到，所以依 `ghostty_surface_mouse_captured` 決定帶哪些修飾鍵。座標沒變的 `mouse_pos` 會被忽略，因此先移到畫面外再移回，查完再以真實修飾鍵做一次還原。程式若用 `ESC[>1s` 接管 ⇧ 就查不到，退回游標下的字。tmux 預設不把 OSC 8 傳到外層，tmux 頁籤只認得畫面上寫出的路徑。
+- **點擊不攔截**：程式接管滑鼠時，點擊與 ⌘點擊都交給該程式（Claude 會把工作目錄內的檔案開在對話右側），HiGhostty 只在右鍵選單提供檔案操作。
+- **解析**（`HGResolveTerminalPath`）：去頭尾空白與成對引號／反引號；`file://` 轉路徑，其他含 `://` 的回 nil；依序試原字串、去掉結尾 `.,;:)]`、再去掉結尾 `:行(:欄)`、最後去掉 `#錨點`（`a.ts#L12`）與解百分比編碼（`my%20file.md`），先存在的勝出；`~` 展開，相對路徑接該終端機的 `cwd`（tmux 頁籤是 tmux client 的目錄，不一定是內層 pane 的）。不存在就不出現選單項目。
+- **動作**：「HiGhostty 預覽」送 `open-path` 事件，`main.ts` 用 `showPreview`（獨立預覽視窗開著就進視窗，否則浮層右半新增頁籤）；Quick Look、Finder、預設 App 直接呼叫 `files.m` 的 `HGFilesCommand`（`files-quicklook`／`files-reveal`／`files-open`），不另寫一份；Quick Look 的事件回呼只轉送 `quicklook-closed`（檔案面板靠它重設狀態），丟掉 `quicklook-key`，方向鍵不會移動檔案面板的選取。
+- 選單字串是 `native.*`，與 `bridge.m` 其他 `L(@"native.…")` 字串一起放在 `src/locales/*/native.json`。
+
+驗收（debug 與 release 各一次）：
+1. `echo src/main.ts ~/Desktop ./README.md:12 /nonexistent` 後各自右鍵：檔案五項、資料夾兩項、不存在的沒有；`README.md:12` 視為 README.md。
+2. 「在 HiGhostty 預覽中開啟」：開在浮層時浮層展開、新增預覽頁籤、不搶焦點（終端機可直接打字）；獨立預覽視窗開著時改開在該視窗，焦點行為與檔案面板開預覽相同。
+3. Quick Look（空白鍵或 Esc 關閉後焦點回終端機）、在 Finder 中顯示、用預設 App 開啟、拷貝路徑各點一次。
+4. ⌘點擊檔案路徑 → 預覽；⌘點擊 `https://…` → 瀏覽器；⌘點擊資料夾 → Finder。
+5. 選取一段路徑文字後在別處右鍵 → 以選取內容判斷（不是游標下的字）；選取一段非路徑文字後在路徑上右鍵 → 仍出現路徑項目。檔案面板 Quick Look 開著時從終端機開 Quick Look，關閉後檔案面板 Esc／空白鍵行為正常。
+6. 切換語言（en ⇄ zh-Hant），整個終端機右鍵選單（含拷貝／貼上／匯出）與剪貼簿權限對話框跟著變。
+7. 在 vim／tmux 中右鍵與一般點擊行為不變。
+8. 不進 tmux 直接跑 Claude CLI（全螢幕模式），請它輸出以文字為標籤的連結：專案內相對路徑、`../` 專案外圖片、絕對路徑、`a.ts#L12`、含空白檔名。逐一右鍵都有檔案五項，且「在 HiGhostty 預覽中開啟」開對檔案；同一個連結連續右鍵兩次都有效；資料夾連結兩項；不存在的檔案、`https://` 連結、一般文字沒有檔案項目。
+9. 承上，點擊、⌘點擊、拖曳選字、滾輪、hover 底線都由 Claude 照常處理；關閉選單後游標與連結底線沒有殘留。
+
 ## 狀態與權限
 
 - `tab.preview` 只存在記憶體，不寫進 `session.json` 或收藏，重開 app 不會回來。
