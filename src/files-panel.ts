@@ -1039,8 +1039,9 @@ export function initFilesPanel(host: FilesHost) {
     update(toggleOpen(files));
     if (quickLook) toggleQuickLook().catch(host.notify);
     applyLayout();
-    reportCutout(true);
+    // Focus first: restoreFocus would otherwise pick any visible terminal (two tabs can be on screen).
     host.focusTerminal();
+    reportCutout(true);
   }
   onLocaleChange(() => {
     applyI18n(panel);

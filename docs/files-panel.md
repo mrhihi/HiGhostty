@@ -17,6 +17,8 @@
 - `#files` 是 `#workspace` 內的絕對定位浮層，從頂部落下（`width:94%`，視窗／終端機區改變寬度時跟著變，最小 360px；`z-index:29`，比待處理／⌘⇧P 低，它們可疊在上面）。**不佔空間、不擠窄終端機。**
   - 原生終端機 NSView 疊在 WebView 之上，所以靠 `overlay-cutout`（`slot:"files"`）把浮層範圍挖洞顯示；`reportCutout` 在開關、ResizeObserver（含寬度隨工作區變動）、切頁籤時送出，關閉時一定送全零（收合時帶 `restoreFocus`）。
   - 原生端 `cutoutRequests[label][slot]`：不同 slot 的洞可同時存在（palette／attention／usage 共用 `default`，與檔案浮層互不影響）。重疊的洞會先切成不相交的矩形再做 even-odd 遮罩。
+  - `float` slot 是浮動頁籤的外框（見 `docs/float-pane.md`），只挖主區終端機，不挖浮動頁籤自己的終端機；`files`、`default` 兩者都挖，所以檔案浮層會蓋在浮動頁籤上面。
+  - `float` 只由 `layout` 的 `floatFrame` 設定（沒帶就清除），前端不可用 `overlay-cutout` 送。它在 `layout` 當下就換算成原生座標，視窗縮放途中不再依網頁寬度換算，才會和停在原位的浮動終端機對齊。
 - **Esc、`^`（`#files-close`）、右上資料夾鈕、⌘O（焦點已在列表時）會收合；失去焦點（點終端機、切換視窗／App）不收**，讓它可留著當參考或一邊拖曳。獨立視窗內 Esc 只清除選取。
   - Esc 與側欄收合不衝突：`main.ts` 的 window 層 Esc 處理在焦點不在側欄（`#rail`／`#drawer-*`）時先呼叫 `filesPanel.collapse()`，面板開著就只收面板；焦點在側欄內才由側欄處理。
 - **左右佈局**：`#files-main` 是橫向 flex：`#files-left`（欄頭、清單／直欄、狀態列）｜`#files-pv-resizer`｜`#files-pv`（預覽，見 `docs/preview.md`）。剛開浮層、還沒點過檔案（`tab.preview` 不存在）時預覽與分隔線都隱藏，目錄佔滿整個浮層。右半可見的條件由 `refreshPreview()` 判斷（`previewHalfShown`：面板開著、有預覽、寬 ≥ 560px），頁籤浮層與彈出的檔案視窗同一條規則。`updateLayout()` 在 `filesPanel.sync()` 之後呼叫它並把結果交給 `previewPanel.sync()`；`ResizeObserver` 在可見性改變時觸發 `layoutChanged`，獨立視窗則每次改大小都觸發（否則比例不會跟著縮）。cutout 仍只在頁籤浮層送。左右比例是全域的 `localStorage("files-preview-ratio")`（預設 0.5，`clampPreviewRatio` 讓兩邊至少 240px）。
@@ -90,7 +92,9 @@
 - 編輯器結束後保留 shell。
 
 **拖入**（Finder、桌面、其他檔案管理程式，含彈出的獨立視窗）：落在游標下的資料夾，否則落在面板目前的資料夾；規則比照 Finder，由 `files-drop-mode`（`files.m` 的 `dropShouldMove`，主執行緒讀 `NSEvent.modifierFlags`）決定：⌥ 複製、⌘ 搬移，否則來源與目的地在同一磁碟區就搬移、跨磁碟區就複製。拖到終端機是貼上路徑。
-- 終端機 NSView 註冊了 file-URL 拖放且蓋在 WebView 上，`hitTest` 穿透對拖放無效；所以 `HGSurface` 的 `draggingEntered/Updated/Exited/perform` 在游標位於 cutout 洞內時，把整個拖放流程轉給下方的 WKWebView（`dragWeb`），洞外才自己處理（貼路徑）。
+- 終端機 NSView 註冊了 file-URL 拖放且蓋在 WebView 上，`hitTest` 穿透對拖放無效；所以 `HGSurface` 的 `draggingEntered/Updated/Exited/perform` 在游標位於 cutout 洞內時，把整個拖放流程轉給 `dragTarget`，洞外才自己處理（貼路徑）。
+  - 目標由 `targetForDrag:` 決定：游標在浮動頁籤的終端機上、且沒被其他浮層蓋住時，轉給那個終端機（路徑貼進浮動頁籤）；其餘（檔案浮層、浮動頁籤的標題列與邊緣）轉給 WKWebView。
+  - 主區與浮動終端機誰在上層不固定（`open` 會把新的 view 插在 WebView 正上方），所以用座標判斷，不可依賴 z-order。
 - Tauri 的 drag-drop 事件不帶修飾鍵，所以放開時才由原生用 `CGEventSourceFlagsState` 讀即時狀態（`NSEvent.modifierFlags` 在拖曳中會落後）。
 - 游標徽章：wry 固定回報 Copy，所以主視窗由 `HGSurface` 轉給 WebView 時改回傳 `HGFilesDropOperation`（Move 無徽章、Copy 顯示「＋」）；游標下的資料夾由前端在 `over` 事件用 `files-drop-hint` 告知原生。獨立視窗沒有這層轉接，游標仍固定顯示「＋」。
 
@@ -161,6 +165,8 @@ AppKit 相關的操作走 `hg_command` 的 `files-*` op（主執行緒）：`fil
 - [ ] 右鍵選單是原生選單，在面板靠終端機那一側按右鍵也不會被遮住。
 - [ ] 選了選單項目或按 Esc 後 5 秒內再按右鍵、快速連按右鍵，檔案面板與頁籤列都不會卡死。
 - [ ] Finder 拖到面板空白處／資料夾列：同磁碟區搬移、跨碟（外接碟↔內建碟）複製、⌥ 強制複製、⌘ 強制搬移，同名自動改名，資料夾不可放進自己；獨立視窗同樣；拖到終端機仍是貼上路徑。
+- [ ] 有浮動頁籤時，從 Finder 與檔案面板拖檔案：放在浮動終端機上，路徑貼進浮動頁籤；放在主區終端機上，貼進主區；放在浮動標題列上，兩邊都不貼。先浮出較早開的頁籤、再換較晚開的，各測一次（上下層順序不同）。
+- [ ] 檔案浮層蓋住浮動頁籤時，拖到重疊處是放進檔案面板，不會貼進浮動頁籤。
 - [ ] 在終端機 `touch x`，2 秒內出現在面板。
 - [ ] 焦點在列表時，⌘C／⌘V／⌘A／空白鍵不會被 WebView 預設行為（捲動、全選文字）搶走。
 - [ ] 離開面板後打字直接進終端機（含中文輸入法，照 `docs/keyboard-input.md` 抽測）；`docs/window-drag.md` 清單重跑。

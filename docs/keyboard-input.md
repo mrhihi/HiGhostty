@@ -61,7 +61,12 @@ NSApp sendEvent → tao TaoWindow sendEvent:（Rust extern "C"）→ NSWindow
 ## 選取與複製時機
 
 - 選取（拖曳、雙擊、三擊）本身不複製。`runtime.supports_selection_clipboard=true` 讓 Ghostty 的 copy-on-select 寫到 SELECTION，`writeClipboard` 會忽略；沒設的話它會退回寫進標準剪貼簿。
-- 選取被取消時才複製：`copySelectionBeforeClear` 在左鍵按下（`mouseButton:`）與非 Esc、非 ⌘ 的 `handleKeyDown:` 開頭呼叫。
+- 選取被取消時才複製：`copySelectionBeforeClear` 在左鍵按下（`handleMouseButton:`）與非 Esc、非 ⌘ 的 `handleKeyDown:` 開頭呼叫。
+  - 例外：焦點換到另一個終端機（分割窗格、浮動頁籤、其他頁籤）時，若它留有舊選取，點擊或打字取消這段舊選取時不複製，之後恢復。否則在 a 按 ⌘C 後點進 b，或在 b 先打 `sudo ` 再按 ⌘V，剪貼簿會被 b 的舊選取蓋掉。不論是直接點進 b、點 b 的頁籤、⌘數字或拖浮動標題列取得焦點都一樣。
+  - 拖曳選取本身就是第一次左鍵按下，所以新選取取消時照常複製。取得焦點時沒有舊選取，也不跳過（例如之後按 ⌘A 再點擊，仍會複製）。
+  - 左鍵點擊一次就恢復；按鍵則要等處理完、舊選取真的不在了才恢復。⌘ 組合鍵、單獨的修飾鍵，以及沒有清除選取的按鍵（例如設定了 `selection-clear-on-typing = false`）都不會提早恢復，下一個按鍵才不會又複製同一段舊選取。
+  - 焦點從 a 到 WebView（浮層、檔案面板、標題列）再回到 a，不算換終端機，照原本的習慣複製；從 a 經 WebView 到 b 才算。
+  - 狀態是 `copyOnClear`（弱參照、所有視窗共用一個），點擊與打字共用，由 `copySelectionBeforeClear` 檢查，在 `becomeFirstResponder`、`handleMouseButton:` 與 `keyDown:` 更新。`layout` 的 `keepFocus` 會隱藏再還原焦點，還原後要把它設回原值。
 - Esc 取消選取不複製，也不送給程式（否則 shell／TUI 會收到 Esc 進入奇怪狀態）：`handleKeyDown:` 在有選取且無修飾鍵、無組字時吃掉 Esc，用不移動的左鍵點擊清除選取（Ghostty 沒有 clear_selection action）；⌘C／⌘V 不經過上述預先複製，避免用選取蓋掉要貼上的剪貼簿。
 
 ## 事故紀錄：2026-10-13
@@ -97,6 +102,11 @@ NSApp sendEvent → tao TaoWindow sendEvent:（Rust extern "C"）→ NSWindow
 - [ ] HiIme 有建議時按 ⌥2：浮窗的選取移到第 2 個建議，shell 沒有收到 Esc＋2；按 Esc 取消建議，shell 沒有收到 Esc。沒有建議時 ⌥數字、Esc 照常送給 shell。
 - [ ] 用輸入法（注音、HiIme）時，F 鍵、方向鍵、Enter、⌃C、⌃D 仍正常送給 shell。
 - [ ] 剪貼簿先放 AAA：選取 BBB 後剪貼簿仍是 AAA；按 Esc 清除選取後仍是 AAA；點空白處或直接打字取消選取後變 BBB。
+- [ ] 兩個分割窗格 a、b：b 先選取 BBB 留著反白，在 a 選取 AAA 按 ⌘C，點進 b 按 ⌘V，貼上的是 AAA。b 是浮動頁籤時也一樣。
+- [ ] 同上，但在 a 按 ⌘C 後先用別的方式讓 b 取得焦點（拖浮動標題列、點 b 的頁籤、⌘數字、⌥ 點擊浮出），再點 b 的內容按 ⌘V，貼上的仍是 AAA。拖曳或縮放浮動窗格後也一樣。
+- [ ] 同上，但 b 取得焦點後不點內容，直接打 `sudo ` 再按 ⌘V：貼上的是 AAA。用注音組字、選字送出後再按 ⌘V 也一樣；先單獨按放 Shift／⌘ 再打字也一樣。
+- [ ] 點進 b（或在 b 打字）之後，在 b 新選取 CCC，再點空白處或打字，剪貼簿變成 CCC。
+- [ ] 同一窗格內選取後再點空白處，仍會複製選取內容；焦點從該終端機移到檔案面板、再點回來，也仍會複製。
 - [ ] log 中字母 `interpret` 為 `sentChars=1`，且有修飾鍵紀錄。
 - [ ] `~/Library/Logs/DiagnosticReports` 沒有新增 `highostty-*.ips`。
 

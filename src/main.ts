@@ -57,8 +57,10 @@ import { formatEnv, normalizeEnv, parseEnv, sameEnv, type Env } from "./tab-env"
 import { newSessionName, restorable, tmuxCommand, validSession, withProgramDir, withProgramPath } from "./tmux";
 import { absentReply, agentCommand, agentInShell, alertInput, authorize, claimFor, favoriteInput, favoriteListResult, favoriteTargetProblem, sameFavorite, commandLine, confirmedState, keysProblem, promptProblem, PROMPT_STALL_MS, shellPromptReady, startReady, commandProblem, errReply, findMatch, isShellName, usage, validKey, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, snippetInput, statusText, tailLines, waitLimit, waitSatisfied, WAIT_STATES, type Claim, type ControlMode, type Parsed, type Reply } from "./control";
 import { initTooltips } from "./tooltip";
-import { cycleMember, groupState, lastViewedMember, subTabLabel, type GroupState } from "./subtabs";
+import { groupState, subTabLabel, type GroupState } from "./subtabs";
 import { renderSubtabBar } from "./subtab-bar";
+import { cycleTab, entryMember, floatTarget, nextMainTab } from "./float";
+import { initFloatPane } from "./float-pane";
 import "./style.css";
 
 type MenuEntry = { text: string; action: () => unknown } | { item: "Separator" };
@@ -153,7 +155,8 @@ const native = <T = Record<string, unknown>>(
 const filesPanel = initFilesPanel({
   native,
   activeTab: () => active,
-  cwd: () => currentSurface()?.cwd,
+  // The panel belongs to the main tab, also while the floating one has the keyboard.
+  cwd: () => (active ? surfaces.get(active.focused)?.cwd : undefined),
   home: () => homePath,
   displayPath,
   openTerminal: async (path) => { await newSurface(path); },
@@ -169,7 +172,7 @@ const filesPanel = initFilesPanel({
     await native({ op: "insert-text", id: active.focused, text });
     await native({ op: "focus", id: active.focused });
   },
-  focusTerminal: () => { if (active) native({ op: "focus", id: active.focused }).catch(notify); },
+  focusTerminal,
   layoutChanged: scheduleLayout,
   visibilityChanged: (tab) => rememberFilesState(tab as Tab),
   notify,
@@ -267,18 +270,14 @@ function closePreview(tab = active) {
   if (tab.files?.detached) emitTo(filesWindowLabel(tab), "files-preview-close", {}).catch(() => {});
   scheduleLayout();
   // The preview lives in the other window; focusing the terminal would pull the user out of it.
-  if (tab === active && !tab.files?.detached) native({ op: "focus", id: tab.focused }).catch(notify);
+  if (tab === active && !tab.files?.detached) focusTerminal();
 }
 const snippets = initSnippets({
   native,
   cwd: () => currentSurface()?.cwd,
   home: () => homePath,
-  insertIntoTerminal: async (text) => {
-    if (!active) return;
-    await native({ op: "insert-text", id: active.focused, text });
-    await native({ op: "focus", id: active.focused });
-  },
-  focusTerminal: () => { if (active) native({ op: "focus", id: active.focused }).catch(notify); },
+  insertIntoTerminal: insertIntoInputTab,
+  focusTerminal,
   editInDrawer: (snippetId, scope, text) => {
     if (!drawerState.panel) setPanel("snippets");
     showRootDetail({ kind: "edit-snippet", snippetId, scope, text });
@@ -291,7 +290,7 @@ const snippets = initSnippets({
 // 與 snippets 共用單一 overlay-cutout，兩個浮層不可同時開著。
 const attentionDrop = initAttentionDrop({
   native,
-  focusTerminal: () => { if (active) native({ op: "focus", id: active.focused }).catch(notify); },
+  focusTerminal,
   notify,
   render: () => renderAttention(),
   clearAll: () => setAttention(emptyAttention),
@@ -300,20 +299,16 @@ const attentionDrop = initAttentionDrop({
 // TODO 浮層（⌘⇧L）同樣共用 overlay-cutout，與其他浮層互斥。
 const todoDrop = initTodoDrop({
   native,
-  focusTerminal: () => { if (active) native({ op: "focus", id: active.focused }).catch(notify); },
-  insertIntoTerminal: async (text) => {
-    if (!active) return;
-    await native({ op: "insert-text", id: active.focused, text });
-    await native({ op: "focus", id: active.focused });
-  },
+  focusTerminal,
+  insertIntoTerminal: insertIntoInputTab,
   canInsert: () => !!active,
-  defaultCategory: () => (active ? tabName(active) : ""),
+  defaultCategory: () => { const tab = inputTab(); return tab ? tabName(tab) : ""; },
   notify,
   closeIcon: icons.close,
 });
 const usageBar = initUsageBar({
   native,
-  focusTerminal: () => { if (active) native({ op: "focus", id: active.focused }).catch(notify); },
+  focusTerminal,
   notify,
   closeOthers: () => { snippets.close(false); attentionDrop.close(false); todoDrop.close(false); },
 });
@@ -333,7 +328,13 @@ function toggleTodo() {
   todoDrop.open().catch(notify);
 }
 let tabs: Tab[] = [],
+  // The tab in the main area. Never the floating one.
   active: Tab | undefined,
+  // The tab shown in the floating pane (docs/float-pane.md); memory only.
+  floating: Tab | undefined,
+  // Whether the floating pane had the keyboard last. Focus moving into the WebView leaves it alone,
+  // so overlays know which terminal to insert into and to give the focus back to.
+  floatFocused = false,
   surfaces = new Map<string, Surface>(),
   favorites: WorkspaceFavorite[] = [],
   favoritesRevision = 0,
@@ -348,8 +349,6 @@ let collapsedWorkspaceGroups = new Set<string>(),
   restoring = false;
 let config: NativeConfig | undefined,
   closeAction: (() => Promise<void>) | undefined,
-  lastRects: Rect[] = [],
-  lastDividers: Divider[] = [],
   // Per-pane git status for the strip; null = not in a repo. Keyed by surface id.
   gitInfo = new Map<string, GitInfo | null>(),
   gitFetchedAt = new Map<string, number>(),
@@ -382,17 +381,42 @@ function action(id: string, fn: () => unknown) {
 function name(path: string) {
   return path.split("/").filter(Boolean).at(-1) || "/";
 }
-function button(label: string, fn: () => unknown, title?: string) {
+function button(label: string, fn: (event: MouseEvent) => unknown, title?: string) {
   const b = document.createElement("button");
   b.textContent = label;
   b.title = title || label;
-  b.onclick = () => {
-    Promise.resolve().then(fn).catch(notify);
+  b.onclick = (event) => {
+    Promise.resolve().then(() => fn(event)).catch(notify);
   };
   return b;
 }
+// The tab the keyboard belongs to: the floating one while it has the focus, else the main one.
+function inputTab() {
+  return floating && floatFocused ? floating : active;
+}
+// Gives the keyboard to `tab`. The floating tab only takes the focus; any other becomes the main tab.
+function selectTab(tab: Tab) {
+  floatFocused = tab === floating;
+  if (!floatFocused) active = tab;
+}
 function currentSurface() {
-  return active ? surfaces.get(active.focused) : undefined;
+  const tab = inputTab();
+  return tab && surfaces.get(tab.focused);
+}
+function focusTerminal() {
+  const tab = inputTab();
+  if (tab) native({ op: "focus", id: tab.focused }).catch(notify);
+}
+async function insertIntoInputTab(text: string) {
+  const id = inputTab()?.focused;
+  if (!id) return;
+  await native({ op: "insert-text", id, text });
+  await native({ op: "focus", id });
+}
+// Files and previews show in the main tab's panel, so the floating tab's previews go there too;
+// its own popped-out files window is visible and keeps them.
+function previewHost(tab: Tab) {
+  return tab === floating && !tab.files?.detached && active ? active : tab;
 }
 function tabFor(id: string) {
   return tabs.find((t) => leaves(t.tree).includes(id));
@@ -433,8 +457,10 @@ function membersOf(tab: Tab): Tab[] {
 }
 // Root tab id → the member last shown in its group (memory only); see subtabs.ts lastViewedMember.
 const lastViewed = new Map<string, string>();
+// Main tabs, most recently shown first: what takes over when the main tab starts floating.
+let recentMain: Tab[] = [];
 function groupEntry(root: Tab) {
-  return lastViewedMember(membersOf(root), lastViewed.get(root.id));
+  return entryMember(membersOf(root), lastViewed.get(root.id), floating);
 }
 function folderFavorites(folderId?: string) {
   return favorites.filter((item) => item.groupId === folderId);
@@ -545,8 +571,8 @@ function syncSelection() {
     row.classList.toggle("selected", stack.some((item) => item.kind === "edit-favorite" && item.favoriteId === row.dataset.favoriteId));
 }
 function setPanel(panel: Panel) { drawerState = openPanel(drawerState, panel); localStorage.setItem("drawer-panel", panel); rememberDrawerOpen(); renderDrawer(); }
-function toggleDrawerPanel(panel: Panel) { drawerState = togglePanel(drawerState, panel); if (drawerState.panel) localStorage.setItem("drawer-panel", drawerState.panel); rememberDrawerOpen(); renderDrawer(); if (!drawerState.panel && active) native({ op: "focus", id: active.focused }).catch(notify); }
-function closeDrawers() { drawerState = closeAll(drawerState); rememberDrawerOpen(); renderDrawer(); if (active) native({ op: "focus", id: active.focused }).catch(notify); }
+function toggleDrawerPanel(panel: Panel) { drawerState = togglePanel(drawerState, panel); if (drawerState.panel) localStorage.setItem("drawer-panel", drawerState.panel); rememberDrawerOpen(); renderDrawer(); if (!drawerState.panel) focusTerminal(); }
+function closeDrawers() { drawerState = closeAll(drawerState); rememberDrawerOpen(); renderDrawer(); focusTerminal(); }
 // An editor opened from another editor's page (new group from a favorite) keeps it underneath
 // with `nested`; otherwise opening a different editor replaces the current one.
 function showDetail(value: Detail, replace = false, nested = false) {
@@ -559,7 +585,7 @@ function showDetail(value: Detail, replace = false, nested = false) {
 function showRootDetail(value: Detail) { afterLeavingEditor(() => { drawerState = { ...drawerState, detailStack: [value] }; focusEditorOnRender = value.kind.startsWith("edit-"); renderDrawer(); }); }
 function backDetail() {
   drawerState = popDetail(drawerState); renderDrawer();
-  if (active) native({ op: "focus", id: active.focused }).catch(notify);
+  focusTerminal();
 }
 function renderDetail() {
   const host = $("drawer-detail").querySelector<HTMLElement>(".drawer-inner")!;
@@ -923,7 +949,7 @@ function savedTabSummary(tab: SavedTab, title?: string) {
 async function closeAfterOpen() {
   drawerState = { ...drawerState, detailStack: [] };
   renderDrawer();
-  if (active) await native({ op: "focus", id: active.focused });
+  focusTerminal();
 }
 function formCaption(text: string) { const el = document.createElement("div"); el.className = "caption form-caption"; el.textContent = text; return el; }
 function help(text: string) { const el = document.createElement("p"); el.className = "help"; el.textContent = text; return el; }
@@ -1009,7 +1035,7 @@ const busyTracks = new Map<string, BusyTrack>();
 let busy = new Set<string>();
 const dismissed = new Map<string, string>();
 const screens = new Map<string, { text: string; agent: string }>();
-const viewing = (id: string) => !!active && document.hasFocus() && tabFor(id) === active;
+const viewing = (id: string) => { const tab = tabFor(id); return !!tab && document.hasFocus() && (tab === active || tab === floating); };
 function setAttention(next: AttentionState) {
   if (next === attention) return;
   attention = next;
@@ -1033,7 +1059,7 @@ async function captureScreen(id: string) {
 function clearViewed(force = false) {
   if (!active || (!force && !document.hasFocus())) return;
   let next = attention;
-  for (const id of leaves(active.tree)) next = clear(next, id);
+  for (const tab of [active, floating]) if (tab) for (const id of leaves(tab.tree)) next = clear(next, id);
   setAttention(next);
 }
 function alertLabel(id: string) {
@@ -1122,7 +1148,7 @@ function renderTabStrip() {
   strip.replaceChildren(...arranged.map((tab, index) => {
     const surface = surfaces.get(tab.focused), state = stateOf(membersOf(tab));
     const key = index < 9 ? String(index + 1) : "·";
-    const btn = button("", () => activate(groupEntry(tab)).catch(notify), "");
+    const btn = button("", (event) => openRow(tab, event), "");
     btn.className = "strip-btn" + (active && rootOf(active) === tab ? " active" : "");
     btn.dataset.tabId = tab.id;
     btn.classList.toggle("exited", state.exited);
@@ -1292,13 +1318,17 @@ function keepTerminalFocus(list: HTMLElement) {
   });
   list.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("input, textarea")) return;
-    setTimeout(() => { if (active && !dialogsOpen()) native({ op: "focus", id: active.focused }).catch(() => {}); }, 0);
+    setTimeout(() => { if (!dialogsOpen()) focusTerminal(); }, 0);
   });
 }
 function renderTabs() {
   scheduleSessionSave();
   // Every path that changes the active tab ends here, so this is where the group remembers it.
-  if (active) lastViewed.set(rootOf(active).id, active.id);
+  if (active) {
+    lastViewed.set(rootOf(active).id, active.id);
+    recentMain = [active, ...recentMain.filter((tab) => tab !== active)];
+  }
+  if (floating) floatPane.setTitle(memberName(floating));
   const arranged = rootTabs();
   const list = $("tabs");
   list.replaceChildren();
@@ -1412,8 +1442,9 @@ function stateOf(members: Tab[]): GroupState {
   return groupState(members.flatMap((tab) => leaves(tab.tree)), attention, busy, (id) => !!surfaces.get(id)?.exited);
 }
 // Shared by sidebar rows and the sub-tab bar: alert/busy classes, status dot or AI icon, the label,
-// tmux mark, status note, alert pill and split count. `state` is the tab's own or its whole group's.
-function appendIndicators(row: HTMLElement, tab: Tab, state: GroupState, label: HTMLElement) {
+// floating and tmux marks, status note, alert pill and split count. `members` is the tab alone or its whole group.
+function appendIndicators(row: HTMLElement, tab: Tab, members: Tab[], label: HTMLElement) {
+  const state = stateOf(members);
   const ids = leaves(tab.tree), alert = state.alert;
   if (alert) { row.classList.add("has-alert"); row.dataset.alert = alert.prompt?.low ? "maybe" : "yes"; }
   if (state.busy) row.classList.add("busy");
@@ -1428,13 +1459,15 @@ function appendIndicators(row: HTMLElement, tab: Tab, state: GroupState, label: 
     row.append(mark);
   } else row.append(dot);
   row.append(label);
+  if (floating && members.includes(floating)) { const mark = document.createElement("span"); mark.className = "float-mark"; mark.innerHTML = icons.float; mark.title = t("app.floatMark"); row.append(mark); }
   if (tab.tmux || ids.some((id) => surfaces.get(id)?.tmuxSession)) row.append(tmuxMark());
   if (tab.status) { const note = document.createElement("span"); note.className = "tab-status"; note.textContent = tab.status; note.title = tab.status; row.append(note); }
   if (alert) { const pill = document.createElement("span"); pill.className = "alert-pill"; pill.textContent = alert.prompt?.low ? t("app.waiting") : alert.title; pill.title = alert.prompt ? [alert.prompt.question, ...alert.prompt.options].filter(Boolean).join("\n") : alert.body; row.append(pill); }
   if (ids.length > 1) { const badge = document.createElement("span"); badge.className = "badge"; badge.textContent = String(ids.length); badge.title = t("app.splitTitle", { n: ids.length }); row.append(badge); }
 }
-// Right-click menu of a tab, in the sidebar and in the sub-tab bar.
-function tabMenuItems(tab: Tab, label: HTMLButtonElement): MenuEntry[] {
+// Right-click menu of a tab, in the sidebar and in the sub-tab bar. A sidebar row stands for its whole
+// group, so it passes every member and the float entry is repeated per member, named as in the sub-tab bar.
+function tabMenuItems(tab: Tab, label: HTMLButtonElement, members: Tab[] = [tab]): MenuEntry[] {
   const ids = leaves(tab.tree), cwd = surfaces.get(tab.focused)?.cwd || defaultPath();
   return [
     { text: t("app.rename"), action: async () => { await native({ op: "focus-web" }); inlineRename(tab, label); } },
@@ -1442,6 +1475,12 @@ function tabMenuItems(tab: Tab, label: HTMLButtonElement): MenuEntry[] {
     { text: t("app.duplicateTab"), action: () => duplicateTab(tab, cwd) },
     { text: t("app.cloneTab"), action: () => cloneTab(tab).catch(notify) },
     { text: t("app.copyPath"), action: () => navigator.clipboard.writeText(cwd).then(() => notify(t("app.pathCopied"))).catch(notify) },
+    ...members.map((member) => ({
+      text: members.length > 1
+        ? t(member === floating ? "app.floatDockNamed" : "app.floatShowNamed", { name: memberName(member) })
+        : t(member === floating ? "app.floatDock" : "app.floatShow"),
+      action: () => toggleFloat(member),
+    })),
     { item: "Separator" },
     ...launchMenuItems(cwd, tabLaunchOptions(tab)),
     { item: "Separator" },
@@ -1449,6 +1488,10 @@ function tabMenuItems(tab: Tab, label: HTMLButtonElement): MenuEntry[] {
     { item: "Separator" },
     { text: t("app.closeTab"), action: () => requestClose(ids, (force) => closeTab(tab, force)) },
   ];
+}
+// Click on a root tab's row or strip button; ⌥-click floats or docks instead.
+function openRow(root: Tab, event: MouseEvent) {
+  return event.altKey ? toggleFloat(floatTarget(membersOf(root), lastViewed.get(root.id), floating)) : activate(groupEntry(root));
 }
 // A sidebar row stands for a root tab and its whole group (see renderSubtabs for the members).
 function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, hotkey?: number) {
@@ -1458,15 +1501,15 @@ function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, ho
   const row = document.createElement("div"); row.className = "row tab-row" + ((active && rootOf(active) === tab) || editingThis ? " selected" : ""); row.dataset.tabId = tab.id;
   if (folder) row.style.setProperty("--group-color", folder.color);
   wireTabDrag(row, tab);
-  const label = button(tabName(tab), () => activate(groupEntry(tab)), surface?.cwd); label.className = "row-label"; label.ondblclick = () => inlineRename(tab, label);
-  appendIndicators(row, tab, stateOf(members), label);
+  const label = button(tabName(tab), (event) => openRow(tab, event), surface?.cwd); label.className = "row-label"; label.ondblclick = () => inlineRename(tab, label);
+  appendIndicators(row, tab, members, label);
   if (members.length > 1) { const count = document.createElement("span"); count.className = "badge"; count.textContent = String(members.length); count.title = t("app.groupTabs", { n: members.length }); row.append(count); }
   const rowEntry = showTabGit && surface?.cwd ? tabGit.get(surface.cwd) : undefined;
   // Git state sits at the right end of the content, just before the hotkey/menu slot.
   if (rowEntry?.info) row.append(tabGitBadge(rowEntry.info, rowEntry.worktree));
   // One slot at the row end: the ⌘N hint at rest, a floating "more" button on
   // hover. The button overlays the hint so hovering never reflows the label.
-  const menu = () => popupMenu(tabMenuItems(tab, label));
+  const menu = () => popupMenu(tabMenuItems(tab, label, members));
   const slot = document.createElement("span"); slot.className = "tab-slot";
   if (hotkey) { const key = document.createElement("kbd"); key.className = "tab-key"; key.textContent = `⌘${hotkey}`; slot.append(key); }
   const more = button("", menu, t("app.tabActions")); more.className = "icon-btn tab-more"; more.innerHTML = icons.more;
@@ -1474,7 +1517,7 @@ function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, ho
   row.oncontextmenu = (event) => { event.preventDefault(); if (event.ctrlKey) popupMenu(shellMenuItems(tab)); else menu(); };
   // The whole row switches tabs, not just the label: clicks on the alert pill,
   // status text, dot or empty space land here. Real controls handle themselves.
-  row.onclick = (event) => { if (event.target instanceof Element && event.target.closest("button, input, kbd")) return; activate(groupEntry(tab)); };
+  row.onclick = (event) => { if (event.target instanceof Element && event.target.closest("button, input, kbd")) return; openRow(tab, event).catch(notify); };
   row.append(slot); parent.append(row);
 }
 // The active group's members as a row of tabs above/below the terminals (subtab-bar.ts); hidden for a lone tab.
@@ -1487,9 +1530,9 @@ function renderSubtabs() {
       label.textContent = memberName(tab);
       label.title = [memberName(tab), surface?.cwd].filter(Boolean).join("\n");
       if (folder) element.style.setProperty("--group-color", folder.color);
-      appendIndicators(element, tab, stateOf([tab]), label);
+      appendIndicators(element, tab, [tab], label);
     },
-    activate: (tab) => { activate(tab).catch(notify); },
+    activate: (tab, event) => { (event.altKey ? toggleFloat(tab) : activate(tab)).catch(notify); },
     close: (tab) => { requestClose(leaves(tab.tree), (force) => closeTab(tab, force)).catch(notify); },
     rename: (tab, label) => inlineRename(tab, label),
     menu: (tab, event, label) => { popupMenu(event.ctrlKey ? shellMenuItems(tab) : tabMenuItems(tab, label)); },
@@ -1648,7 +1691,7 @@ async function refreshGit(id: string, minAgeMs = 0) {
     if (!!before !== !!info) {
       scheduleLayout();
     } else {
-      const outline = [...$("terminals").querySelectorAll<HTMLElement>(".surface-outline")].find((el) => el.dataset.id === id);
+      const outline = [...$("workspace").querySelectorAll<HTMLElement>(".surface-outline")].find((el) => el.dataset.id === id);
       outline?.querySelector(".git-strip")?.remove();
       if (info) outline?.append(gitStrip(info));
     }
@@ -1727,7 +1770,7 @@ async function pollTabGit() {
     const cwds = new Map<string, number>();
     for (const tab of tabs) {
       const cwd = tabCwd(tab);
-      if (cwd) cwds.set(cwd, Math.min(cwds.get(cwd) ?? Infinity, tab === active ? TAB_GIT_ACTIVE_MS : TAB_GIT_BACKGROUND_MS));
+      if (cwd) cwds.set(cwd, Math.min(cwds.get(cwd) ?? Infinity, tab === active || tab === floating ? TAB_GIT_ACTIVE_MS : TAB_GIT_BACKGROUND_MS));
     }
     // Saved favorites that are not open still show git state, from their saved directory.
     for (const item of favorites) {
@@ -1746,29 +1789,39 @@ async function pollTabGit() {
   }
 }
 
+// What each container (#terminals, the floating pane's body) shows now, in viewport coordinates.
+const panes = new Map<HTMLElement, { rects: Rect[]; dividers: Divider[] }>();
+const floatPane = initFloatPane({
+  terminals: $("terminals"),
+  dock: () => { if (floating) toggleFloat(floating).catch(notify); },
+  focus: () => { if (floating) activate(floating).catch(notify); },
+  layoutChanged: scheduleLayout,
+});
+$("workspace").append(floatPane.element);
 // Dividers sit in the gap between panes, which no native view covers. Elements are reused by
 // index so one that holds a pointer capture survives the per-frame layout while dragging.
 function syncDividers(host: HTMLElement, area: DOMRect) {
   const els = [...host.querySelectorAll<HTMLElement>(":scope > .split-divider")];
-  els.slice(lastDividers.length).forEach((el) => el.remove());
-  lastDividers.forEach((d, index) => {
+  const current = panes.get(host)!.dividers;
+  els.slice(current.length).forEach((el) => el.remove());
+  current.forEach((d, index) => {
     let el = els[index];
     if (!el) {
       el = document.createElement("div");
       el.className = "split-divider";
       el.setAttribute("role", "separator");
-      el.setAttribute("aria-label", t("app.resizeSplit"));
       el.dataset.index = String(index);
-      wireDivider(el);
+      wireDivider(el, host);
       host.append(el);
     }
+    el.setAttribute("aria-label", t("app.resizeSplit"));
     el.dataset.axis = d.axis;
     el.setAttribute("aria-orientation", d.axis === "row" ? "vertical" : "horizontal");
     el.style.cssText = `left:${d.x - area.x}px;top:${d.y - area.y}px;width:${d.width}px;height:${d.height}px`;
   });
 }
-function wireDivider(el: HTMLElement) {
-  const divider = () => lastDividers[Number(el.dataset.index)];
+function wireDivider(el: HTMLElement, host: HTMLElement) {
+  const divider = () => panes.get(host)?.dividers[Number(el.dataset.index)];
   el.addEventListener("pointerdown", (event) => {
     if (!divider()) return;
     event.preventDefault();
@@ -1799,71 +1852,97 @@ function wireDivider(el: HTMLElement) {
     scheduleSessionSave();
   });
 }
-async function updateLayout() {
-  filesPanel.sync();
-  const area = $("terminals").getBoundingClientRect();
-  const box = { x: area.x, y: area.y, width: area.width, height: area.height };
-  previewPanel.sync(filesPanel.refreshPreview());
-  const visible = active
-    ? active.zoom
-      ? [
-          {
-            id: active.zoom,
-            x: box.x,
-            y: box.y,
-            width: box.width,
-            height: box.height,
-          },
-        ]
-      : rectangles(active.tree, box.x, box.y, box.width, box.height)
-    : [];
-  lastRects = visible;
-  const host = $("terminals");
-  lastDividers = active && !active.zoom ? dividers(active.tree, box.x, box.y, box.width, box.height) : [];
+// Dividers, outlines and git strips of `tab` inside `host`; returns the rects for the native terminals.
+function layoutPane(host: HTMLElement, tab: Tab | undefined): Rect[] {
+  const area = host.getBoundingClientRect();
+  const { x, y, width, height } = area;
+  const rects = !tab ? [] : tab.zoom ? [{ id: tab.zoom, x, y, width, height }] : rectangles(tab.tree, x, y, width, height);
+  panes.set(host, { rects, dividers: tab && !tab.zoom ? dividers(tab.tree, x, y, width, height) : [] });
   syncDividers(host, area);
   host.querySelectorAll(".surface-outline").forEach((node) => node.remove());
-  for (const r of visible) {
+  const focused = inputTab()?.focused;
+  for (const r of rects) {
     const outline = document.createElement("div");
     outline.className =
-      "surface-outline" + (r.id === active?.focused ? " focused" : "") + (surfaces.get(r.id)?.tmuxSession ? " tmux" : "");
+      "surface-outline" + (r.id === focused ? " focused" : "") + (surfaces.get(r.id)?.tmuxSession ? " tmux" : "");
     outline.dataset.id = r.id;
-    outline.style.cssText = `left:${r.x - area.x}px;top:${r.y - area.y}px;width:${r.width}px;height:${r.height}px`;
+    outline.style.cssText = `left:${r.x - x}px;top:${r.y - y}px;width:${r.width}px;height:${r.height}px`;
     const git = gitInfo.get(r.id);
     if (git) outline.append(gitStrip(git));
     host.append(outline);
     refreshGit(r.id, GIT_LAYOUT_AGE_MS).catch(() => {});
   }
+  return rects.map((r) => ({
+    ...r,
+    x: r.x + 1,
+    y: r.y + 1,
+    width: Math.max(0, r.width - 2),
+    height: Math.max(0, r.height - 2 - stripHeight(gitInfo.get(r.id))),
+  }));
+}
+async function updateLayout() {
+  filesPanel.sync();
+  previewPanel.sync(filesPanel.refreshPreview());
+  // The frame is placed first: its body is measured for the floating tab's rects.
+  const floatFrame = floatPane.place(!!floating);
+  floatPane.setFocused(floatFocused);
+  const rects = [
+    ...layoutPane($("terminals"), active),
+    ...layoutPane(floatPane.body, floating).map((r) => ({ ...r, floating: true })),
+  ];
   await native({
     op: "layout",
-    rects: visible.map((r) => {
-      const strip = stripHeight(gitInfo.get(r.id));
-      return {
-        ...r,
-        x: r.x + 1,
-        y: r.y + 1,
-        width: Math.max(0, r.width - 2),
-        height: Math.max(0, r.height - 2 - strip),
-      };
-    }),
+    rects,
+    floatFrame,
     viewportWidth: window.innerWidth,
     suspended: dialogsOpen(),
   });
 }
+// Lays out, then gives the keyboard to the terminal it belongs to now. The target is fixed before waiting:
+// the native layout re-focuses the previous first responder, and that focus event changes inputTab().
+async function layoutAndFocus() {
+  const id = inputTab()?.focused;
+  await updateLayout();
+  if (dialogsOpen()) return;
+  if (id && surfaces.has(id)) await native({ op: "focus", id });
+  else focusTerminal(); // closed meanwhile
+}
 // 只切換外框的 focused class，不重建 DOM、不送原生 layout。
 function syncOutlines() {
-  for (const el of $("terminals").querySelectorAll<HTMLElement>(".surface-outline"))
-    el.classList.toggle("focused", el.dataset.id === active?.focused);
+  const focused = inputTab()?.focused;
+  for (const el of $("workspace").querySelectorAll<HTMLElement>(".surface-outline"))
+    el.classList.toggle("focused", el.dataset.id === focused);
+  floatPane.setFocused(floatFocused);
 }
 async function focus(id: string) {
   const tab = tabFor(id);
   if (!tab) return;
-  active = tab; rememberFavoriteInstance(tab);
+  selectTab(tab); rememberFavoriteInstance(tab);
   tab.focused = id;
   if (tab.zoom) tab.zoom = id;
   renderTabs();
   await updateLayout();
   await native({ op: "focus", id });
   syncOutlines();
+}
+// Floats `tab` over the main area, or docks it when it already floats. Only one floats at a time;
+// docking leaves the main tab as it is.
+async function toggleFloat(tab: Tab) {
+  if (!tabs.includes(tab)) return; // closed while its menu was open
+  if (tab === floating) {
+    floating = undefined;
+    floatFocused = false;
+  } else {
+    const main = active === tab ? nextMainTab([...recentMain, ...[...tabs].reverse()], tab) : active;
+    if (!main) { notify(t("app.floatNeedsOther")); focusTerminal(); return; }
+    active = main;
+    floating = tab;
+    floatFocused = true;
+    rememberFavoriteInstance(tab);
+    clearViewed();
+  }
+  renderTabs();
+  await layoutAndFocus();
 }
 // Switching into a tab of a collapsed workspace group opens that group.
 function revealTab(tab: Tab) {
@@ -1872,13 +1951,12 @@ function revealTab(tab: Tab) {
   try { localStorage.setItem("workspace-collapsed-groups", JSON.stringify([...collapsedWorkspaceGroups])); } catch {}
 }
 async function activate(tab: Tab) {
-  if (active !== tab) revealTab(tab);
-  active = tab;
+  if (active !== tab && floating !== tab) revealTab(tab);
+  selectTab(tab);
   rememberFavoriteInstance(tab);
   clearViewed();
   renderTabs();
-  await updateLayout();
-  await native({ op: "focus", id: tab.focused });
+  await layoutAndFocus();
 }
 function rememberFavoriteInstance(tab: Tab) {
   if (tab.favoriteId) recentFavoriteInstances.set(tab.favoriteId, tab.id);
@@ -1971,7 +2049,7 @@ async function newSurface(path: string, source?: string, direction?: number, opt
     if (!tab) throw new Error(t("app.splitWorkspaceMissing"));
     tab.tree = split(tab.tree, source, result.id, direction);
     tab.focused = result.id;
-    active = tab;
+    selectTab(tab);
   } else {
     const tab: Tab = {
       id: crypto.randomUUID(),
@@ -1988,7 +2066,7 @@ async function newSurface(path: string, source?: string, direction?: number, opt
     // background：新頁籤不切過去、不搶焦點（agent 控制指令）；空工作區仍照常顯示。
     foreground = !options.background || !active;
     tabs.push(tab);
-    if (foreground) active = tab;
+    if (foreground) selectTab(tab);
   }
   for (const event of pendingEvents.get(result.id) || [])
     await handleEvent(event);
@@ -2088,7 +2166,8 @@ async function restoreSnapshot(value: { tabs?: SavedTab[] }) {
       restoredTabs.set(position, tab);
       tab.files = restoreFiles(saved.files) ?? tab.files;
     }
-    if (tabs.length) active = tabs.at(-1);
+    const last = nextMainTab([tabs.at(-1)], floating);
+    if (last) selectTab(last);
     if (active) rememberFavoriteInstance(active);
     // newSurface already synced the panel while it still had no saved state.
     filesPanel.invalidate();
@@ -2097,7 +2176,7 @@ async function restoreSnapshot(value: { tabs?: SavedTab[] }) {
   } finally { restoring = false; }
   renderTabs();
   renderDrawer();
-  if (active) { await updateLayout(); await native({ op: "focus", id: active.focused }); }
+  if (active) await layoutAndFocus();
 }
 // ── tmux 工作階段：只在主視窗保存／恢復；結束 app 時 session 留在背景 ─────────
 let keepTmux = false, sessionFrozen = false, sessionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2153,17 +2232,21 @@ async function forgetSurface(id: string) {
     if (heir && viewed) lastViewed.set(heir.id, viewed);
     tabs = tabs.filter((t) => t !== tab);
     if (tab.files?.detached) invoke("close_files_window", { tab: tab.id }).catch(() => {});
+    recentMain = recentMain.filter((t) => t !== tab);
+    if (floating === tab) { floating = undefined; floatFocused = false; }
     // A closed child hands over to its group (last viewed member, else the root), not to an unrelated tab.
-    if (active === tab) active = heir || (parent && groupEntry(parent)) || tabs.at(-1);
+    if (active === tab) {
+      active = nextMainTab([heir, heir && groupEntry(heir), parent && groupEntry(parent), ...[...tabs].reverse()], floating);
+      // Only the floating tab is left: it becomes the main one.
+      if (!active && floating) { active = floating; floating = undefined; floatFocused = false; }
+    }
   } else {
     tab.tree = tree;
     if (tab.focused === id) tab.focused = leaves(tree)[0];
     if (tab.zoom === id) delete tab.zoom;
   }
   renderTabs();
-  await updateLayout();
-  if (active && !dialogsOpen())
-    await native({ op: "focus", id: active.focused });
+  await layoutAndFocus();
 }
 async function closeTab(tab: Tab, force: boolean, remember = true) {
   const ids = leaves(tab.tree);
@@ -2268,16 +2351,20 @@ async function undoClose() {
 }
 async function redoClose() {
   const item = redoHistory.pop();
-  if (!item || !active) return;
-  const tab = active;
+  const tab = inputTab();
+  if (!item || !tab) return;
   await requestClose(leaves(tab.tree), async (force) => {
     await closeTab(tab, force, false);
     closedHistory.push(item);
   });
 }
 async function refreshCwd() {
-  const s = currentSurface();
-  if (!s) return;
+  for (const tab of [active, floating]) {
+    const surface = tab && surfaces.get(tab.focused);
+    if (surface) await refreshSurfaceCwd(surface);
+  }
+}
+async function refreshSurfaceCwd(s: Surface) {
   const info = await native<{ cwd: string; exited: boolean }>({
     op: "cwd",
     id: s.id,
@@ -2540,9 +2627,7 @@ async function showDialog(id: string) {
 }
 async function closeDialog(id: string) {
   $<HTMLDialogElement>(id).close();
-  await updateLayout();
-  if (active && !dialogsOpen())
-    await native({ op: "focus", id: active.focused });
+  await layoutAndFocus();
 }
 function renameTab(tab: Tab) {
   const favorite = favoriteOf(tab);
@@ -2589,7 +2674,7 @@ async function showPalette(overview = false) {
     ] as const)
       add(label, () =>
         currentSurface()
-          ? newSurface(currentSurface()!.cwd, active!.focused, direction)
+          ? newSurface(currentSurface()!.cwd, inputTab()!.focused, direction)
           : Promise.resolve(),
       );
     add(t("app.shareGhosttyConfig"), async () => { setPanel("settings"); applyConfig(await native<NativeConfig>({ op: "config" })); });
@@ -2606,7 +2691,8 @@ async function search(needle = "") {
   scheduleLayout();
 }
 async function searchBinding(action: string) {
-  if (active) await native({ op: "binding", id: active.focused, action });
+  const tab = inputTab();
+  if (tab) await native({ op: "binding", id: tab.focused, action });
 }
 async function handleEvent(event: NativeEvent) {
   const s = event.id ? surfaces.get(event.id) : undefined;
@@ -2617,20 +2703,23 @@ async function handleEvent(event: NativeEvent) {
     pendingEvents.set(event.id, list);
     return;
   }
+  // The tab an event is about; shortcuts caught outside a terminal carry no id.
+  const target = event.id ? tabFor(event.id) : inputTab();
   switch (event.type) {
     case "pointer-terminal":
       document.body.classList.toggle("term-pointer", !!event.on);
       break;
     case "focus": {
       const tab = event.id ? tabFor(event.id) : undefined;
-      if (tab) {
-        const changed = active !== tab || tab.focused !== event.id;
-        if (active !== tab) revealTab(tab);
-        active = tab; rememberFavoriteInstance(tab);
+      // Only a tab on screen can take the focus. An event for any other one is late (the user has switched
+      // since), and following it would make `active` differ from what is shown.
+      if (tab && (tab === active || tab === floating)) {
+        const changed = inputTab() !== tab || tab.focused !== event.id;
+        selectTab(tab); rememberFavoriteInstance(tab);
         tab.focused = event.id!;
         clearViewed(true);
         syncOutlines();
-        if (changed) { renderTabs(); filesPanel.sync(); await filesPanel.cwdChanged(s!.cwd); }
+        if (changed) { renderTabs(); if (tab === active) await filesPanel.cwdChanged(s!.cwd); }
         refreshGit(event.id!, GIT_LAYOUT_AGE_MS).catch(() => {});
       }
       break;
@@ -2657,7 +2746,8 @@ async function handleEvent(event: NativeEvent) {
         // A child's name in the sub-tab bar may be its terminal title; update the text only (titles change often).
         const owner = tabFor(s.id), label = owner && $("subtabs").querySelector(`.subtab[data-tab-id="${CSS.escape(owner.id)}"] .subtab-label`);
         if (owner && label instanceof HTMLElement && owner.focused === s.id) { label.textContent = memberName(owner); label.title = [memberName(owner), s.cwd].filter(Boolean).join("\n"); }
-        if (event.id === active?.focused)
+        if (owner && owner === floating) floatPane.setTitle(memberName(owner));
+        if (event.id === inputTab()?.focused)
           await win.setTitle(s.title ? `${s.title} — HiGhostty` : "HiGhostty");
       }
       break;
@@ -2695,7 +2785,7 @@ async function handleEvent(event: NativeEvent) {
       break;
     case "open-path": {
       // Terminal right-click menu / ⌘-click on a file path: preview it like the files panel does.
-      const tab = event.id ? tabFor(event.id) : undefined;
+      const tab = event.id && target ? previewHost(target) : undefined;
       if (tab && event.path) {
         const where = await showPreview(tab, event.path);
         if (where === "inline" && tab !== active && tab.preview) await activate(tab);
@@ -2723,14 +2813,14 @@ async function handleEvent(event: NativeEvent) {
       // 繼承來源 surface 的設定失敗時（例如分割中的收藏終端機），退回只用目錄開新頁籤。
       // 焦點在收藏頁籤時，新頁籤開成它底下的純 shell 子頁籤，才會留在同一個收藏／群組。
       const cwd = s?.cwd || currentSurface()?.cwd || defaultPath();
-      const favoriteRoot = active && favoriteFor(active) ? rootOf(active) : undefined;
+      const favoriteRoot = target && favoriteFor(target) ? rootOf(target) : undefined;
       if (favoriteRoot) { await newSurface(cwd, undefined, undefined, { shell: true, parentId: favoriteRoot.id }); break; }
-      try { await newSurface(cwd, event.id || active?.focused); }
+      try { await newSurface(cwd, event.id || target?.focused); }
       catch (error) { console.warn("new-tab 繼承來源失敗，改用目錄開啟", error); await newSurface(cwd); }
       break;
     case "duplicate-tab":
       // 快捷鍵事件不帶 surface id，用目前聚焦的終端機。
-      if (active) await duplicateTab(active, currentSurface()?.cwd || defaultPath());
+      if (target) await duplicateTab(target, defaultPath());
       break;
     case "new-window":
       await invoke("new_window", {
@@ -2746,9 +2836,9 @@ async function handleEvent(event: NativeEvent) {
       break;
     case "split":
       if (s) {
-        await newSurface(s.cwd, s.id, event.direction);
+        const { surface } = await newSurface(s.cwd, s.id, event.direction);
         // 新分割沿用來源窗格的起始目錄，cd 後的目錄不會被記進收藏。
-        const created = surfaces.get(active!.focused);
+        const created = surfaces.get(surface);
         if (created) created.home = s.home;
       }
       break;
@@ -2761,7 +2851,7 @@ async function handleEvent(event: NativeEvent) {
       });
       break;
     case "close-tab": {
-      const tab = event.id ? tabFor(event.id) : active;
+      const tab = target;
       if (!tab) break;
       const arranged = orderedTabs();
       const index = arranged.indexOf(tab),
@@ -2781,52 +2871,48 @@ async function handleEvent(event: NativeEvent) {
     }
     case "goto-tab": {
       // ⌘1～⌘9 and "last" count sidebar (root) tabs and open the group's last viewed member;
-      // previous/next cycle within the sub-tab bar when it is shown, otherwise among root tabs.
+      // previous/next cycle within the sub-tab bar when it is shown, otherwise among root tabs,
+      // and skip the floating tab (float.ts).
       const arranged = rootTabs();
       if (!arranged.length) break;
       const v = event.value!;
-      if ((v === -1 || v === -2) && active && membersOf(active).length > 1) {
-        await activate(cycleMember(membersOf(active), active, v === -1 ? -1 : 1));
+      if (v === -1 || v === -2) {
+        if (active) await activate(cycleTab(arranged.map(membersOf), active, floating, v === -1 ? -1 : 1, (group) => groupEntry(group[0])));
         break;
       }
-      const root = active ? rootOf(active) : arranged[0];
-      const next =
-        v === -1 || v === -2
-          ? cycleMember(arranged, root, v === -1 ? -1 : 1)
-          : arranged[v === -3 ? arranged.length - 1 : Math.min(arranged.length - 1, Math.max(0, v - 1))];
-      await activate(groupEntry(next));
+      await activate(groupEntry(arranged[v === -3 ? arranged.length - 1 : Math.min(arranged.length - 1, Math.max(0, v - 1))]));
       break;
     }
     case "move-tab":
-      if (active && !active.parentId) {
-        const folder = tabFolder(active);
-        if (folder && active.favoriteId) {
+      if (target && !target.parentId) {
+        const folder = tabFolder(target);
+        if (folder && target.favoriteId) {
           // Grouped: move the favorite, since favorite order is the tab order.
-          const siblings = folderFavorites(folder.id).filter((item) => item.id !== active!.favoriteId);
-          const from = folderFavorites(folder.id).findIndex((item) => item.id === active!.favoriteId);
+          const siblings = folderFavorites(folder.id).filter((item) => item.id !== target.favoriteId);
+          const from = folderFavorites(folder.id).findIndex((item) => item.id === target.favoriteId);
           const to = Math.max(0, Math.min(siblings.length, from + event.value!));
-          await persistFavorites(moveGroupedItem(favorites, active.favoriteId, folder.id, siblings[to]?.id));
+          await persistFavorites(moveGroupedItem(favorites, target.favoriteId, folder.id, siblings[to]?.id));
           renderTabs();
           break;
         }
         const arranged = orderedTabs().filter((tab) => !tab.parentId);
         const loose = arranged.filter((tab) => !tabFolder(tab)).length;
-        const i = arranged.indexOf(active), next = Math.max(0, Math.min(loose - 1, i + event.value!));
-        arranged.splice(i, 1); arranged.splice(next, 0, active); tabs = [...arranged, ...tabs.filter((tab) => tab.parentId)];
+        const i = arranged.indexOf(target), next = Math.max(0, Math.min(loose - 1, i + event.value!));
+        arranged.splice(i, 1); arranged.splice(next, 0, target); tabs = [...arranged, ...tabs.filter((tab) => tab.parentId)];
         renderTabs();
       }
       break;
     case "goto-split":
-      if (active) {
-        const id = neighbor(lastRects, active.focused, event.value!);
+      if (target) {
+        const id = neighbor(panes.get(target === floating ? floatPane.body : $("terminals"))?.rects ?? [], target.focused, event.value!);
         if (id) await focus(id);
       }
       break;
     case "resize-split":
-      if (active) {
+      if (target) {
         resizeSplit(
-          active.tree,
-          active.focused,
+          target.tree,
+          target.focused,
           event.direction!,
           Math.max(0.01, (event.amount || 10) / 100),
         );
@@ -2835,15 +2921,15 @@ async function handleEvent(event: NativeEvent) {
       }
       break;
     case "equalize":
-      if (active) {
-        equalize(active.tree);
+      if (target) {
+        equalize(target.tree);
         await updateLayout();
         scheduleSessionSave();
       }
       break;
     case "zoom":
-      if (active) {
-        active.zoom = active.zoom ? undefined : active.focused;
+      if (target) {
+        target.zoom = target.zoom ? undefined : target.focused;
         await updateLayout();
       }
       break;
@@ -2868,15 +2954,14 @@ async function handleEvent(event: NativeEvent) {
       await showPalette();
       break;
     case "prompt-title":
-      if (active) { if (drawerState.panel !== "workspace") setPanel("workspace"); renameTab(active); }
+      if (target) { if (drawerState.panel !== "workspace") setPanel("workspace"); renameTab(target); }
       break;
     case "search":
       await search(event.needle);
       break;
     case "end-search":
       $("search").hidden = true;
-      await updateLayout();
-      if (active) await native({ op: "focus", id: active.focused });
+      await layoutAndFocus();
       break;
     case "search-total":
       $("search-status").textContent = t("app.searchResult", { value: event.value ?? "" });
@@ -3160,7 +3245,7 @@ async function start() {
   };
   // A standalone preview window sent its file back ("放回頁籤"): show it in the tab it came from.
   await listen<{ path?: string | null; groups?: { items: GroupSeed[]; active?: number } | null; tab?: string | null }>("preview-dock", (event) => {
-    const tab = tabs.find((item) => item.id === event.payload.tab) ?? active;
+    const source = tabs.find((item) => item.id === event.payload.tab) ?? active, tab = source && previewHost(source);
     if (!tab) return notify(t("app.noTabForPreview"));
     const { groups, path } = event.payload;
     if (groups) { tab.preview = importPreviewGroups(tab.preview, groups.items, groups.active ?? 0); filesPanel.reveal(tab).catch(notify); scheduleLayout(); }
@@ -3190,19 +3275,31 @@ async function start() {
     const tab = tabs.find((item) => item.id === payload.tab);
     if (!tab || closing || sessionFrozen) return;
     dockFiles(tab, payload.files, !!payload.close, "preview" in payload ? payload.preview : undefined);
+    // The main tab's panel is the only one on screen: a floating tab's previews move there
+    // (unless that panel is popped out too; then they stay with their tab).
+    if (!payload.close && tab === floating && active && !active.files?.detached) {
+      const groups = previewGroups(tab.preview);
+      if (groups) {
+        active.preview = importPreviewGroups(active.preview, groups.items, groups.active ?? 0);
+        delete tab.preview;
+        filesPanel.reveal(active).catch(notify);
+        scheduleLayout();
+      }
+    }
     if (!payload.close) activate(tab).catch(notify);
   });
   await listen<FilesMessage>("files-request", ({ payload }) => {
     eventQueue = eventQueue.then(async () => {
       const tab = tabs.find((item) => item.id === payload.tab);
       if (!tab) return;
+      const shown = previewHost(tab);
       if (payload.op === "open-terminal" && payload.path) await newSurface(payload.path);
       else if (payload.op === "launch" && payload.path && payload.command) await launchIn(payload.path, payload.command, tabLaunchOptions(tab));
       else if (payload.op === "edit" && payload.directory) { await activate(tab); await newSurface(payload.directory, tab.focused, 0, { command: payload.command, commandInShell: true }); }
       else if (payload.op === "insert" && payload.text) await native({ op: "insert-text", id: tab.focused, text: payload.text });
       else if (payload.op === "preview" && payload.path) {
-        const where = await showPreview(tab, payload.path);
-        if (where === "inline" && tab !== active && tab.preview) await activate(tab);
+        const where = await showPreview(shown, payload.path);
+        if (where === "inline" && shown !== active && shown.preview) await activate(shown);
       }
       else if (payload.op === "follow-preview" && payload.path) followPreview(tab, payload.path);
     }).catch(notify);
@@ -3269,7 +3366,7 @@ async function start() {
   }, 1500);
   // 每個可見窗格定期重查 git，抓到外部 commit／checkout／修改；快取時間內不會真的呼叫 git。
   setInterval(() => {
-    if (document.visibilityState === "visible" && !closing) for (const r of lastRects) refreshGit(r.id, GIT_POLL_AGE_MS).catch(() => {});
+    if (document.visibilityState === "visible" && !closing) for (const { rects } of panes.values()) for (const r of rects) refreshGit(r.id, GIT_POLL_AGE_MS).catch(() => {});
   }, 5000);
   // 頁籤列的 git：只看頁籤自己的目錄；同目錄共用一次查詢，背景頁籤 30 秒、目前頁籤 4 秒，逐一執行。
   pollTabGit().catch(() => {});
@@ -3512,7 +3609,7 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
       const base = (ctx.caller && surfaces.get(ctx.caller)?.cwd) || homePath || undefined;
       const [path] = await invoke<string[]>("control_resolve_files", { paths: [args.path], base });
       try { await invoke("preview_stat", { path }); } catch (error) { return errReply("bad_args", `${args.path}：${String(error)}`); }
-      const where = await showPreview(tab, path, false);
+      const where = await showPreview(previewHost(tab), path, false);
       return okReply({ path, kind: previewKind(path), window: where === "window" });
     }
     case "preview window": {
@@ -3526,14 +3623,15 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
     case "preview close": {
       const tab = ctx.caller ? tabFor(ctx.caller) : undefined;
       if (!tab) return errReply("not_found", "找不到呼叫者的頁籤");
-      const had = !!tab.preview;
-      closePreview(tab);
+      const host = previewHost(tab), had = !!host.preview;
+      closePreview(host);
       return okReply({ closed: had });
     }
     case "preview status": {
       const tab = ctx.caller ? tabFor(ctx.caller) : undefined;
       if (!tab) return errReply("not_found", "找不到呼叫者的頁籤");
-      return okReply({ preview: tab.preview && previewPath(tab.preview) ? { path: previewPath(tab.preview), kind: previewKind(previewPath(tab.preview)!) } : null });
+      const { preview } = previewHost(tab), path = preview && previewPath(preview);
+      return okReply({ preview: path ? { path, kind: previewKind(path) } : null });
     }
     case "files reveal":
     case "files quicklook": {

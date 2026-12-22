@@ -271,8 +271,9 @@ export function initUsageBar(host: UsageBarHost) {
     observer?.disconnect();
     pop.hidden = true;
     button.setAttribute("aria-expanded", "false");
-    reportCutout(refocus);
+    // Focus first: restoreFocus would otherwise pick any visible terminal (two tabs can be on screen).
     if (refocus) host.focusTerminal();
+    reportCutout(refocus);
   }
 
   button.onclick = () => (isOpen() ? close() : open().catch(host.notify));

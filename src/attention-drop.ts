@@ -92,8 +92,9 @@ export function initAttentionDrop(host: AttentionDropHost) {
     if (!isOpen()) return;
     observer?.disconnect();
     drop.hidden = true;
-    reportCutout(refocus);
+    // Focus first: restoreFocus would otherwise pick any visible terminal (two tabs can be on screen).
     if (refocus) host.focusTerminal();
+    reportCutout(refocus);
   }
 
   drop.addEventListener("keydown", (event) => {

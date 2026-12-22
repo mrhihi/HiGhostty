@@ -29,6 +29,9 @@ static id themeObserver;
 static BOOL shuttingDown;
 static BOOL transparencyEnabled = YES;
 static NSMutableArray<NSString *> *activeKeyTexts;
+// 點擊或打字取消選取時可以複製的終端機。換到另一個終端機且它留有舊選取時清成 nil，舊選取取消後才恢復，
+// 否則舊選取會蓋掉剛在別處複製的內容。
+static __weak HGSurface *copyOnClear;
 
 static NSMutableArray<id> *observers;
 static void emit(NSString *window, NSDictionary *event) {
@@ -185,8 +188,10 @@ static NSString *HGResolveTerminalPath(NSString *text,NSString *cwd,BOOL *isDir)
 @property BOOL suspended;
 // 最近一次 layout 的位置（網頁座標、左上為原點）與當時網頁大小；視窗縮放途中據此按比例先行跟隨。
 @property NSRect layoutRect;
-@property NSRect layoutArea; // 同一視窗所有終端機的聯集
+@property NSRect layoutArea; // 同一視窗主區終端機的聯集（不含浮動頁籤）
 @property NSSize layoutWebSize;
+@property BOOL floating; // 屬於浮動頁籤：不受 `float` 洞影響，視窗縮放途中不跟著縮
+@property BOOL pointerInside; // 滑鼠在此終端機上，且不在洞內
 @property NSTrackingArea *tracking;
 @property uint64_t rootStart;
 @property int32_t rootPid;
@@ -196,54 +201,70 @@ static NSString *HGResolveTerminalPath(NSString *text,NSString *cwd,BOOL *isDir)
 @property BOOL hasLastPerformKeyEvent;
 @property BOOL sawCommand; // 這次按鍵期間收到 doCommandBySelector:（輸入法沒吃、交回給 App 的鍵）
 // Area (in this view's coordinates) hidden so the web overlay beneath shows through.
-@property (weak) NSView *dragWeb; // WebView currently receiving a forwarded drag
+@property (weak) NSView *dragTarget; // WebView or floating terminal currently receiving a forwarded drag
 @property (copy) NSArray<NSValue *> *cutouts; // overlay holes (disjoint), view coordinates
 @property (copy) NSString *hoverLink; // 游標下的連結（MOUSE_OVER_LINK），右鍵選單判斷路徑用
 
 @end
 @implementation HGSurface
 - (NSView *)hitTest:(NSPoint)point {
-    if(self.cutouts.count){NSPoint local=[self convertPoint:point fromView:self.superview];for(NSValue *hole in self.cutouts)if(NSPointInRect(local,hole.rectValue))return nil;}
+    if([self inCutout:[self convertPoint:point fromView:self.superview]])return nil;
     return [super hitTest:point];
 }
-// Drags over an overlay hole (files panel etc.) belong to the WebView beneath, not to the terminal.
-static NSView *findWebView(NSView *view); // defined below
-- (NSView *)webForDrag:(id<NSDraggingInfo>)sender {
-    if(!self.cutouts.count)return nil;
-    NSPoint local=[self convertPoint:sender.draggingLocation fromView:nil];
-    for(NSValue *hole in self.cutouts)if(NSPointInRect(local,hole.rectValue))return findWebView(self.window.contentView);
-    return nil;
+- (BOOL)inCutout:(NSPoint)local {
+    for(NSValue *hole in self.cutouts)if(NSPointInRect(local,hole.rectValue))return YES;
+    return NO;
 }
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender { return [self draggingUpdated:sender]; }
+// Drags over an overlay hole belong to the floating terminal there, or else to the WebView (files panel etc.).
+// 不靠 z-order：AppKit 可能把拖曳交給 a，也可能直接交給 b。
+static NSView *findWebView(NSView *view); // defined below
+- (NSView *)targetForDrag:(id<NSDraggingInfo>)sender {
+    NSPoint point=sender.draggingLocation;
+    if(![self inCutout:[self convertPoint:point fromView:nil]])return nil;
+    for(HGSurface *s in surfaces.allValues){
+        if(s==self||!s.floating||s.hidden||s.window!=self.window)continue;
+        NSPoint local=[s convertPoint:point fromView:nil];
+        if(NSPointInRect(local,s.bounds)&&![s inCutout:local])return s;
+    }
+    return findWebView(self.window.contentView);
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    _dragTarget=nil; // 上次放下被拒絕時不會有 conclude，殘留的目標會收不到這次的 entered
+    return [self draggingUpdated:sender];
+}
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
     @try {
-        NSView *web=[self webForDrag:sender];
-        if(web!=_dragWeb){
-            if(_dragWeb)[(id<NSDraggingDestination>)_dragWeb draggingExited:sender];
-            _dragWeb=web;
-            if(web){[(id<NSDraggingDestination>)web draggingEntered:sender];return HGFilesDropOperation(sender);}
+        NSView *target=[self targetForDrag:sender];
+        BOOL entered=target!=_dragTarget;
+        if(entered){
+            if(_dragTarget)[(id<NSDraggingDestination>)_dragTarget draggingExited:sender];
+            _dragTarget=target;
         }
-        if(web){[(id<NSDraggingDestination>)web draggingUpdated:sender];return HGFilesDropOperation(sender);}
+        if(target){
+            id<NSDraggingDestination> destination=(id<NSDraggingDestination>)target;
+            NSDragOperation operation=entered?[destination draggingEntered:sender]:[destination draggingUpdated:sender];
+            return [target isKindOfClass:HGSurface.class]?operation:HGFilesDropOperation(sender);
+        }
         return [sender.draggingPasteboard.types containsObject:NSPasteboardTypeFileURL] ? NSDragOperationCopy : NSDragOperationNone;
     } @catch(NSException *exception) { [self reportInputException:exception]; return NSDragOperationNone; }
 }
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
-    @try { if(_dragWeb)[(id<NSDraggingDestination>)_dragWeb draggingExited:sender]; } @catch(NSException *exception) { [self reportInputException:exception]; }
-    _dragWeb=nil;
+    @try { if(_dragTarget)[(id<NSDraggingDestination>)_dragTarget draggingExited:sender]; } @catch(NSException *exception) { [self reportInputException:exception]; }
+    _dragTarget=nil;
 }
 - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
     @try {
-        if(_dragWeb)return [(id<NSDraggingDestination>)_dragWeb prepareForDragOperation:sender];
+        if(_dragTarget)return [(id<NSDraggingDestination>)_dragTarget prepareForDragOperation:sender];
         return [sender.draggingPasteboard.types containsObject:NSPasteboardTypeFileURL];
     } @catch(NSException *exception) { [self reportInputException:exception]; return NO; }
 }
 - (void)concludeDragOperation:(id<NSDraggingInfo>)sender {
-    NSView *web=_dragWeb;_dragWeb=nil;
-    @try { if(web)[(id<NSDraggingDestination>)web concludeDragOperation:sender]; } @catch(NSException *exception) { [self reportInputException:exception]; }
+    NSView *target=_dragTarget;_dragTarget=nil;
+    @try { if(target)[(id<NSDraggingDestination>)target concludeDragOperation:sender]; } @catch(NSException *exception) { [self reportInputException:exception]; }
 }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     @try {
-        if(_dragWeb)return [(id<NSDraggingDestination>)_dragWeb performDragOperation:sender];
+        if(_dragTarget)return [(id<NSDraggingDestination>)_dragTarget performDragOperation:sender];
         NSArray<NSURL *> *urls=[sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
         if(!urls.count||!_surface)return NO;
         NSMutableArray<NSString *> *quoted=[NSMutableArray array];
@@ -378,6 +399,7 @@ static NSView *findWebView(NSView *view); // defined below
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)becomeFirstResponder {
     if (_surface) ghostty_surface_set_focus(_surface,true);
+    if(copyOnClear!=self)copyOnClear=_surface&&ghostty_surface_has_selection(_surface)?nil:self;
     lastWindow=_owner;
     emit(_owner,@{@"type":@"focus",@"id":self.identifier});
     return YES;
@@ -432,7 +454,11 @@ static NSView *findWebView(NSView *view); // defined below
     emit(_owner,@{@"type":@"warning",@"message":[NSString stringWithFormat:@"鍵盤輸入失敗：%@ %@",exception.name,exception.reason]});
 }
 - (void)keyDown:(NSEvent *)event {
-    @try { [self handleKeyDown:event]; }
+    @try {
+        [self handleKeyDown:event];
+        // 舊選取還在（⌘ 組合鍵、不清除選取的按鍵或設定）就繼續跳過，下一個按鍵才不會又複製它。
+        if(_surface&&!ghostty_surface_has_selection(_surface))copyOnClear=self;
+    }
     @catch(NSException *exception) { [self reportInputException:exception]; }
 }
 - (void)syncPreedit:(BOOL)clearIfNeeded {
@@ -522,7 +548,7 @@ static NSView *findWebView(NSView *view); // defined below
     }
 }
 - (void)copySelectionBeforeClear {
-    @try { if(_surface&&ghostty_surface_has_selection(_surface))ghostty_surface_binding_action(_surface,"copy_to_clipboard",strlen("copy_to_clipboard")); }
+    @try { if(copyOnClear==self&&_surface&&ghostty_surface_has_selection(_surface))ghostty_surface_binding_action(_surface,"copy_to_clipboard",strlen("copy_to_clipboard")); }
     @catch(NSException *exception) { [self reportInputException:exception]; }
 }
 - (void)runBinding:(const char *)action {
@@ -674,16 +700,54 @@ static NSView *findWebView(NSView *view); // defined below
     if(selector==@selector(moveToBeginningOfDocument:))[self runBinding:"scroll_to_top"];
     else if(selector==@selector(moveToEndOfDocument:))[self runBinding:"scroll_to_bottom"];
 }
-- (void)mouseMoved:(NSEvent *)event { if(!_surface)return;NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];ghostty_surface_mouse_pos(_surface,p.x,p.y,mods(event.modifierFlags)); }
+- (void)mouseMoved:(NSEvent *)event {
+    @try {
+        if(!_surface)return;
+        NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
+        // tracking area 涵蓋整個 view（含洞）。純移動落在洞內屬於上面的浮層或浮動終端機；拖曳與按鍵事件照送，選取才不會中斷。
+        if(event.type==NSEventTypeMouseMoved||event.type==NSEventTypeMouseEntered){
+            BOOL covered=[self inCutout:p];
+            // first responder 在滑鼠不在它上面時也會收到 mouseMoved，所以要另外確認範圍。
+            [self updatePointerInside:!covered&&NSPointInRect(p,self.bounds) event:event];
+            if(covered)return;
+        }
+        ghostty_surface_mouse_pos(_surface,p.x,p.y,mods(event.modifierFlags));
+    } @catch(NSException *exception) { [self reportInputException:exception]; }
+}
+- (void)updatePointerInside:(BOOL)inside event:(NSEvent *)event {
+    if(inside==self.pointerInside)return;
+    self.pointerInside=inside;
+    if(!inside){
+        // 直接移到另一個終端機時由它負責狀態與游標；兩邊事件的先後不固定，這裡再送 NO 會蓋掉它的 YES。
+        NSView *content=self.window.contentView;
+        NSView *hit=[content hitTest:[content.superview convertPoint:event.locationInWindow fromView:nil]];
+        if(hit!=self&&[hit isKindOfClass:HGSurface.class])return;
+    }
+    emit(_owner,@{@"type":@"pointer-terminal",@"on":@(inside)});
+    [NSCursor.arrowCursor set];
+}
 - (void)mouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)rightMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)otherMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
-- (void)mouseEntered:(NSEvent *)event { emit(_owner,@{@"type":@"pointer-terminal",@"on":@YES});[NSCursor.arrowCursor set];[self mouseMoved:event]; }
-- (void)mouseExited:(NSEvent *)event { emit(_owner,@{@"type":@"pointer-terminal",@"on":@NO});[NSCursor.arrowCursor set]; }
+- (void)mouseEntered:(NSEvent *)event {
+    self.pointerInside=NO; // view 在滑鼠底下被隱藏時不一定有 exited
+    [self mouseMoved:event];
+}
+- (void)mouseExited:(NSEvent *)event {
+    @try { [self updatePointerInside:NO event:event]; }
+    @catch(NSException *exception) { [self reportInputException:exception]; }
+}
 - (void)mouseButton:(NSEvent *)event pressed:(BOOL)pressed {
+    @try { [self handleMouseButton:event pressed:pressed]; }
+    @catch(NSException *exception) { [self reportInputException:exception]; }
+}
+- (void)handleMouseButton:(NSEvent *)event pressed:(BOOL)pressed {
     if(!_surface)return;
     if(pressed)[self.window makeFirstResponder:self];
-    if(pressed&&event.buttonNumber==0)[self copySelectionBeforeClear]; // 點擊會取消選取：取消時才複製
+    if(pressed&&event.buttonNumber==0){
+        [self copySelectionBeforeClear]; // 點擊會取消選取：取消時才複製
+        copyOnClear=self;
+    }
     [self mouseMoved:event];
     ghostty_input_mouse_button_e button=event.buttonNumber==0?GHOSTTY_MOUSE_LEFT:event.buttonNumber==1?GHOSTTY_MOUSE_RIGHT:event.buttonNumber==2?GHOSTTY_MOUSE_MIDDLE:GHOSTTY_MOUSE_UNKNOWN;
     ghostty_surface_mouse_button(_surface,pressed?GHOSTTY_MOUSE_PRESS:GHOSTTY_MOUSE_RELEASE,button,mods(event.modifierFlags));
@@ -1107,6 +1171,8 @@ static NSView *findWebView(NSView *view) {if([view isKindOfClass:NSClassFromStri
 // overlapping part of each terminal is masked out instead of resizing it.
 // cutoutRequests[window label][slot] = overlay-cutout request. Slots let several overlays
 // (palette / attention / usage share "default"; the files drop-down uses "files") be open together.
+// "float" is the floating tab's frame. Only `layout` sets it, already converted to native web points, and it
+// is cut out of the main terminals only.
 static NSMutableDictionary<NSString *,NSMutableDictionary *> *cutoutRequests;
 // rect minus hole, as up to four disjoint pieces.
 static void subtractRect(NSRect rect,NSRect hole,NSMutableArray<NSValue *> *out) {
@@ -1117,12 +1183,22 @@ static void subtractRect(NSRect rect,NSRect hole,NSMutableArray<NSValue *> *out)
     if(cut.origin.x>rect.origin.x)[out addObject:[NSValue valueWithRect:NSMakeRect(rect.origin.x,cut.origin.y,cut.origin.x-rect.origin.x,cut.size.height)]];
     if(NSMaxX(cut)<NSMaxX(rect))[out addObject:[NSValue valueWithRect:NSMakeRect(NSMaxX(cut),cut.origin.y,NSMaxX(rect)-NSMaxX(cut),cut.size.height)]];
 }
+static void setCutout(NSString *label,NSString *slot,NSDictionary *request) {
+    if(!cutoutRequests)cutoutRequests=[NSMutableDictionary dictionary];
+    NSMutableDictionary *slots=cutoutRequests[label];if(!slots)cutoutRequests[label]=slots=[NSMutableDictionary dictionary];
+    if([request[@"width"] doubleValue]>0&&[request[@"height"] doubleValue]>0)slots[slot]=request;else [slots removeObjectForKey:slot];
+}
 static void applyCutout(HGSurface *s,NSView *web) {
     // Disjoint holes, so the even-odd mask doesn't un-cut where two overlays overlap.
     NSMutableArray<NSValue *> *holes=[NSMutableArray array];
     if(web&&!s.hidden){
-        for(NSDictionary *cutoutRequest in cutoutRequests[s.owner].allValues){
-            double ratio=web.bounds.size.width/[cutoutRequest[@"viewportWidth"] doubleValue];
+        NSDictionary<NSString *,NSDictionary *> *slots=cutoutRequests[s.owner];
+        for(NSString *slot in slots){
+            BOOL floatSlot=[slot isEqualToString:@"float"];
+            if(floatSlot&&s.floating)continue;
+            NSDictionary *cutoutRequest=slots[slot];
+            // 視窗縮放途中浮動終端機停在 layoutRect 不動，所以它的洞也不能隨網頁寬度重新換算。
+            double ratio=floatSlot?1:web.bounds.size.width/[cutoutRequest[@"viewportWidth"] doubleValue];
             if(!isfinite(ratio)||ratio<=0)continue;
             NSRect rect=NSMakeRect([cutoutRequest[@"x"] doubleValue]*ratio,[cutoutRequest[@"y"] doubleValue]*ratio,[cutoutRequest[@"width"] doubleValue]*ratio,[cutoutRequest[@"height"] doubleValue]*ratio);
             if(!web.isFlipped)rect.origin.y=web.bounds.size.height-rect.origin.y-rect.size.height;
@@ -1162,6 +1238,8 @@ static void followWindowResize(NSWindow *window,NSString *label) {
     if(!web)return;
     for(HGSurface *s in surfaces.allValues){
         if(![s.owner isEqualToString:label]||s.hidden||s.layoutWebSize.width<1||s.layoutWebSize.height<1)continue;
+        // 浮動頁籤不縮放，只重新對齊網頁左上角（與它的 `float` 洞一致），等 layout 校正。
+        if(s.floating){placeSurface(s,web,s.layoutRect);continue;}
         // 側邊欄、標題列這些固定尺寸不隨視窗縮放：終端機區域的左／上邊界固定、右／下邊距固定，
         // 多出來的寬高全給區域；區域內的分割窗格才按比例分配。
         NSRect a=s.layoutArea,r=s.layoutRect;
@@ -1257,22 +1335,25 @@ char *hg_command(void *windowPointer,const char *labelString,const char *resourc
             // 先全部隱藏再逐一顯示：隱藏 first responder 會讓視窗失去焦點（AppKit 不會在重新顯示時還原），
             // 所以不是由 focus op 接著呼叫的 layout（尺寸變動、cwd 事件…）會把鍵盤焦點弄丟。記住它，布局後還原。
             HGSurface *keepFocus=[window.firstResponder isKindOfClass:[HGSurface class]]?(HGSurface *)window.firstResponder:nil;
-            for(HGSurface *s in surfaces.allValues)if([s.owner isEqualToString:label]){s.hidden=YES;if(s.surface)ghostty_surface_set_occlusion(s.surface,false);}
+            HGSurface *keepCopy=copyOnClear; // 隱藏時 AppKit 可能暫時把焦點交給別的終端機，這不算換終端機
+            for(HGSurface *s in surfaces.allValues)if([s.owner isEqualToString:label]){s.hidden=YES;s.floating=NO;if(s.surface)ghostty_surface_set_occlusion(s.surface,false);}
             NSMutableArray<HGSurface *> *placed=[NSMutableArray array];NSRect area=NSZeroRect;
-            for(NSDictionary *r in rects){HGSurface *s=surfaces[r[@"id"]];if(!s||![s.owner isEqualToString:label])continue;s.suspended=[req[@"suspended"] boolValue];
+            for(NSDictionary *r in rects){HGSurface *s=surfaces[r[@"id"]];if(!s||![s.owner isEqualToString:label])continue;s.suspended=[req[@"suspended"] boolValue];s.floating=[r[@"floating"] boolValue];
                 s.layoutRect=NSMakeRect([r[@"x"] doubleValue]*ratio,[r[@"y"] doubleValue]*ratio,[r[@"width"] doubleValue]*ratio,[r[@"height"] doubleValue]*ratio);
                 s.layoutWebSize=web.bounds.size;
-                area=placed.count?NSUnionRect(area,s.layoutRect):s.layoutRect;[placed addObject:s];
+                if(!s.floating)area=NSUnionRect(area,s.layoutRect);
+                [placed addObject:s];
             }
+            // 浮動外框與終端機在同一次 layout 更新，拖曳時洞和終端機才不會錯開。
+            NSDictionary *frame=[req[@"floatFrame"] isKindOfClass:NSDictionary.class]?req[@"floatFrame"]:nil;
+            setCutout(label,@"float",@{@"x":@([frame[@"x"] doubleValue]*ratio),@"y":@([frame[@"y"] doubleValue]*ratio),@"width":@([frame[@"width"] doubleValue]*ratio),@"height":@([frame[@"height"] doubleValue]*ratio)});
             for(HGSurface *s in placed){s.layoutArea=area;placeSurface(s,web,s.layoutRect);}
-            if(keepFocus&&!keepFocus.hidden&&window.firstResponder!=keepFocus)[window makeFirstResponder:keepFocus];
+            if(keepFocus&&!keepFocus.hidden&&window.firstResponder!=keepFocus){[window makeFirstResponder:keepFocus];copyOnClear=keepCopy;}
             }
         }else if([op isEqualToString:@"overlay-cutout"]){
             NSView *web=findWebView(window.contentView);
-            if(!cutoutRequests)cutoutRequests=[NSMutableDictionary dictionary];
             NSString *slot=[req[@"slot"] isKindOfClass:NSString.class]?req[@"slot"]:@"default";
-            NSMutableDictionary *slots=cutoutRequests[label];if(!slots)cutoutRequests[label]=slots=[NSMutableDictionary dictionary];
-            if([req[@"width"] doubleValue]>0&&[req[@"height"] doubleValue]>0)slots[slot]=req;else [slots removeObjectForKey:slot];
+            setCutout(label,slot,req);
             for(HGSurface *s in surfaces.allValues)if([s.owner isEqualToString:label])applyCutout(s,web);
             // Palette closed: never leave the keyboard focus in the WebView, or surface-level bindings (⌘D…) stop working.
             if([req[@"restoreFocus"] boolValue]&&![req[@"width"] doubleValue]&&web&&window.firstResponder==web){HGSurface *f=focused(label);if(f&&!f.hidden)[window makeFirstResponder:f];}

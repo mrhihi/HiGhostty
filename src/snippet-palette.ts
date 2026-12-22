@@ -295,8 +295,9 @@ export function initSnippets(host: SnippetsHost) {
     observer?.disconnect();
     palette.hidden = true;
     closeEditor();
-    reportCutout(refocus);
+    // Focus first: restoreFocus would otherwise pick any visible terminal (two tabs can be on screen).
     if (refocus) host.focusTerminal();
+    reportCutout(refocus);
   }
   function closeEditor() {
     editing = false;

@@ -347,8 +347,9 @@ export function initTodoDrop(host: TodoDropHost) {
     observer?.disconnect();
     drop.hidden = true;
     editingId = undefined;
-    reportCutout(refocus);
+    // Focus first: restoreFocus would otherwise pick any visible terminal (two tabs can be on screen).
     if (refocus) host.focusTerminal();
+    reportCutout(refocus);
   }
 
   drop.addEventListener("keydown", (event) => {

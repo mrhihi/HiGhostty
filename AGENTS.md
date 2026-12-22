@@ -144,6 +144,17 @@
 - 左側列與橫向列的指示器共用 `appendIndicators`，不要各寫一份。
 - 改完照 `docs/subtabs.md` 的驗收清單實機操作。
 
+## 浮動頁籤（`src/float.ts`、`src/float-pane.ts`、`src/main.ts` 的 `inputTab`／`selectTab`／`toggleFloat`／`layoutPane`）
+
+修改浮動窗格、任何讀寫 `active` 的程式、`updateLayout()`，或 `bridge.m` 的 `float` slot 前，先讀 `docs/float-pane.md`。重點：
+
+- `active` 是主區頁籤，永遠不等於 `floating`；切換一律經 `selectTab`。送輸入、還原焦點用 `inputTab()`／`focusTerminal()`，檔案面板與預覽維持 `active`。
+- `floatFocused` 只由原生 `focus` 事件或明確的聚焦操作改變，焦點進入 WebView 時不可重設。
+- 浮層關閉時先 `focusTerminal()` 再送帶 `restoreFocus` 的 `overlay-cutout`，順序不可對調。
+- `float` slot 只由 `layout` 的 `floatFrame` 管理，前端不可用 `overlay-cutout` 送；標題列與縮放邊緣要留在 `.float-body` 之外，否則會被原生終端機蓋住。
+- 幾何與選頁籤的規則只放 `src/float.ts` 並補 `tests/float.test.mjs`；浮動狀態不寫進 session／收藏。
+- 改完照 `docs/float-pane.md` 的驗收清單實機操作。
+
 ## 主視窗位置與大小（`src-tauri/src/main.rs` 的 `apply_startup_layout`、`window_layout.rs`、`native/window.m`）
 
 修改「螢幕置中／記住上次位置」、`window-state.json` 或主視窗啟動可見性前，先讀 `docs/window-placement.md`。重點：

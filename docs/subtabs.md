@@ -29,6 +29,7 @@
   - 待處理：取等級最高的，等級是 agent > prompt > signal（`attention.ts` 的 `alertRank`）。
   - busy：任一終端機在動就算。
   - 結束：全部終端機都結束才算。
+- 組內有浮動頁籤時，根頁籤列也顯示浮動圖示；橫向列只標在浮動的那個頁籤上（見 `docs/float-pane.md`）。
 - 根頁籤列多一個成員數 badge（2 個以上時才顯示）。組內任一成員是 `active` 時，根頁籤列就標成選取。
 - 橫向列上每個頁籤只顯示自己的狀態。
 - 指示器（狀態點／AI icon、待處理底色與 pill、busy 呼吸、tmux、狀態文字、分割數）由 `main.ts` 的 `appendIndicators` 產生，左側列與橫向列共用。CSS 用 `:is(.tab-row, .subtab)` 共用同一組規則。
@@ -43,10 +44,11 @@
 ## 操作
 
 - 橫向列：
-  - 單擊：切到該頁籤。
+  - 單擊：切到該頁籤；浮動中的頁籤只聚焦浮動窗格。
+  - ⌥＋單擊：浮動顯示／收回該頁籤。
   - 雙擊：就地改名。
   - 中鍵或 ×：關閉（`requestClose` → `closeTab`）。
-  - 右鍵：跟左側列同一份選單（`tabMenuItems`）；Ctrl＋點按是 shell 選單。
+  - 右鍵：跟左側列同一份選單（`tabMenuItems`），差別是左側列的浮動項目會列出每個成員（見 `docs/float-pane.md`）；Ctrl＋點按是 shell 選單。
   - 「＋」：在組內開純 shell 子頁籤。
 - 點擊不留下 WebView 焦點，`keepTerminalFocus` 同時套在 `#tabs` 與 `#subtabs`，否則 ⌘T／⌘D 會送進 WebView。
 - 拖曳排序目前不支援（`row-drag.ts` 只處理 Y 軸）。左側列的拖曳一律以根頁籤為單位。
@@ -54,9 +56,11 @@
 ## 快捷鍵與記住的成員
 
 - ⌘1～⌘9 只對應左側根頁籤（`rootTabs()`）；goto-tab -3（最後一個頁籤）跳到最後一個根頁籤。切到某組時，回到該組上次看的成員。
+  - 有浮動頁籤時，優先選組內未浮動的成員（`float.ts` 的 `entryMember`）；整組只有浮動頁籤時才選它，結果是聚焦浮動窗格。
 - ⌘⇧[／⌘⇧]（goto-tab -1／-2）：
-  - `active` 所在的組有 2 個以上成員時，在組內循環（`cycleMember`）。
-  - 否則在根頁籤之間循環。
+  - 一律略過浮動頁籤（`float.ts` 的 `cycleTab`）。
+  - `active` 所在的組有 2 個以上未浮動的成員時，在組內循環（`cycleMember`）。
+  - 否則在根頁籤之間循環，跳過只有浮動頁籤的組。
 - 「上次看的成員」記在 `lastViewed`（根頁籤 id → 成員 id，只存在記憶體）。
   - 所有改變 `active` 的路徑最後都會呼叫 `renderTabs()`，記錄就寫在那裡。
   - 根頁籤關閉、第一個子頁籤升為根（`promoteChildren`）時，記錄搬到新的根頁籤。

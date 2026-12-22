@@ -8,7 +8,7 @@ import { icons } from "./icons";
 export type SubtabHost<T> = {
   // Fills the tab: label text and tooltip, group color, status/alert indicators (label included).
   decorate(element: HTMLElement, tab: T, label: HTMLButtonElement): void;
-  activate(tab: T): void;
+  activate(tab: T, event: MouseEvent): void;
   close(tab: T): void;
   rename(tab: T, label: HTMLButtonElement): void;
   menu(tab: T, event: MouseEvent, label: HTMLButtonElement): void;
@@ -36,7 +36,7 @@ export function renderSubtabBar<T extends { id: string }>(bar: HTMLElement, memb
     close.setAttribute("aria-label", t("app.closeTab"));
     close.onclick = () => host.close(tab);
     element.append(close);
-    element.onclick = (event) => { if (!(event.target instanceof Element && event.target.closest(".subtab-close, input"))) host.activate(tab); };
+    element.onclick = (event) => { if (!(event.target instanceof Element && event.target.closest(".subtab-close, input"))) host.activate(tab, event); };
     // Middle click closes; pointerdown like the preview tabs (preview-tabs-view.ts).
     element.onpointerdown = (event) => { if (event.button === 1) { event.preventDefault(); host.close(tab); } };
     element.oncontextmenu = (event) => { event.preventDefault(); host.menu(tab, event, label); };
