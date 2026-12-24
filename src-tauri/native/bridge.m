@@ -186,6 +186,7 @@ static NSString *HGResolveTerminalPath(NSString *text,NSString *cwd,BOOL *isDir)
 @property NSMutableAttributedString *marked;
 @property BOOL closing;
 @property BOOL suspended;
+@property BOOL occluded; // 上次告訴引擎的狀態；layout 會暫時全部設成 hidden，不能用 hidden 判斷
 // 最近一次 layout 的位置（網頁座標、左上為原點）與當時網頁大小；視窗縮放途中據此按比例先行跟隨。
 @property NSRect layoutRect;
 @property NSRect layoutArea; // 同一視窗主區終端機的聯集（不含浮動頁籤）
@@ -817,26 +818,84 @@ static HGSurface *focused(NSString *owner) {
     return nil;
 }
 static void wakeup(void *data) { dispatch_async(dispatch_get_main_queue(),^{if(engine&&!shuttingDown)ghostty_app_tick(engine);}); }
-static bool readClipboard(void *data, ghostty_clipboard_e clipboard, void *state) {
+static void clipboardFailed(HGSurface *surface,NSException *exception) {
+    emit(surface.owner,@{@"type":@"warning",@"message":[NSString stringWithFormat:@"剪貼簿存取失敗：%@ %@",exception.name,exception.reason]});
+}
+// 只提供純文字。回傳 STARTED 以外的值時引擎會自己釋放 state；呼叫 complete 之後 state 歸引擎所有，不可再碰，也只能回 STARTED。
+static ghostty_clipboard_read_result_e readClipboard(void *data,ghostty_clipboard_e clipboard,void *state,const char *const *mimes,size_t mimeCount,bool list) {
+    HGSurface *surface=(__bridge HGSurface *)data;
+    NSData *text=nil;BOOL wantsText=NO;
     @try {
-    HGSurface *surface=(__bridge HGSurface *)data;if(!surface.surface)return false;
-    NSString *text=[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] ?: @"";
-    ghostty_surface_complete_clipboard_request(surface.surface,text.UTF8String,state,false);return true;
-    } @catch(NSException *exception) {HGSurface *s=(__bridge HGSurface *)data;emit(s.owner,@{@"type":@"warning",@"message":[NSString stringWithFormat:@"剪貼簿讀取失敗：%@ %@",exception.name,exception.reason]});return false;}
+        if(!surface.surface||clipboard==GHOSTTY_CLIPBOARD_PRIMARY)return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED;
+        for(size_t i=0;i<mimeCount;i++)if(strcmp(mimes[i],"text/plain")==0)wantsText=YES;
+        if(wantsText||list)text=[[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding];
+    } @catch(NSException *exception) {clipboardFailed(surface,exception);return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED;}
+    if(!text&&!list)return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE;
+    const char *type="text/plain";
+    ghostty_clipboard_content_s content={.mime=type,.data=text.bytes ?: "",.len=text.length}; // 空 NSData 的 bytes 是 NULL，引擎不接受
+    ghostty_clipboard_complete_s complete={.contents=&content,.contents_len=wantsText&&text?1:0,.available=&type,.available_len=list&&text?1:0};
+    ghostty_surface_complete_clipboard_request(surface.surface,&complete,state); // 需要確認時會同步呼叫 confirmClipboard
+    return GHOSTTY_CLIPBOARD_READ_STARTED;
 }
-static void confirmClipboard(void *data,const char *text,void *state,ghostty_clipboard_request_e request) {
+// 使用者決定後回覆引擎；mimes 與 available 的每一項都含結尾 NUL。
+static void answerClipboard(HGSurface *surface,NSArray<NSData *> *mimes,NSArray<NSData *> *contents,NSArray<NSData *> *available,void *state,ghostty_clipboard_request_e request) {
+    if(!surface.surface)return;
+    BOOL allowed=NO;
+    @try {
+        NSAlert *alert=[NSAlert new];
+        if(request==GHOSTTY_CLIPBOARD_REQUEST_KITTY_WRITE||request==GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE)alert.messageText=L(@"native.clipboardWriteTitle",@"Allow the terminal to write to the clipboard?");
+        else {alert.messageText=L(@"native.clipboardReadTitle",@"Allow the terminal to access the clipboard?");alert.informativeText=L(@"native.clipboardReadBody",@"A running program is requesting the clipboard contents.");}
+        [alert addButtonWithTitle:L(@"native.allow",@"Allow")];[alert addButtonWithTitle:L(@"native.cancel",@"Cancel")];
+        allowed=[alert runModal]==NSAlertFirstButtonReturn;
+    } @catch(NSException *exception) {clipboardFailed(surface,exception);}
+    if(!surface.surface)return; // 對話框開著時終端機可能已關閉，沒有 surface 就無法回覆
+    if(!allowed){ghostty_surface_deny_clipboard_request(surface.surface,state);return;}
+    ghostty_clipboard_content_s *items=calloc(contents.count+1,sizeof(*items));const char **types=calloc(available.count+1,sizeof(*types));
+    for(NSUInteger i=0;i<contents.count;i++)items[i]=(ghostty_clipboard_content_s){.mime=mimes[i].bytes,.data=contents[i].bytes ?: "",.len=contents[i].length};
+    for(NSUInteger i=0;i<available.count;i++)types[i]=available[i].bytes;
+    ghostty_clipboard_complete_s complete={.contents=items,.contents_len=contents.count,.available=types,.available_len=available.count,.confirmed=true};
+    ghostty_surface_complete_clipboard_request(surface.surface,&complete,state);
+    free(items);free(types);
+}
+static void confirmClipboard(void *data,const ghostty_clipboard_confirm_s *confirm,void *state,ghostty_clipboard_request_e request) {
     HGSurface *surface=(__bridge HGSurface *)data;
-    NSAlert *alert=[NSAlert new];alert.messageText=L(@"native.clipboardReadTitle",@"Allow the terminal to access the clipboard?");alert.informativeText=L(@"native.clipboardReadBody",@"A running program is requesting the clipboard contents.");
-    [alert addButtonWithTitle:L(@"native.allow",@"Allow")];[alert addButtonWithTitle:L(@"native.cancel",@"Cancel")];
-    if([alert runModal]==NSAlertFirstButtonReturn&&surface.surface)ghostty_surface_complete_clipboard_request(surface.surface,text,state,true);
+    @try {
+        // 內容只在這次呼叫期間有效，而且可能是二進位資料，先原樣複製。
+        NSMutableArray<NSData *> *mimes=[NSMutableArray array],*contents=[NSMutableArray array],*available=[NSMutableArray array];
+        for(size_t i=0;i<confirm->contents_len;i++){
+            ghostty_clipboard_content_s item=confirm->contents[i];
+            [mimes addObject:[NSData dataWithBytes:item.mime length:strlen(item.mime)+1]];[contents addObject:[NSData dataWithBytes:item.data length:item.len]];
+        }
+        for(size_t i=0;i<confirm->available_len;i++)[available addObject:[NSData dataWithBytes:confirm->available[i] length:strlen(confirm->available[i])+1]];
+        // 引擎還在這個 surface 的呼叫堆疊裡；在這裡開對話框的話，期間關閉終端機會讓引擎返回後用到已釋放的 surface。
+        // 不用 dispatch_async：對話框開著時 main queue 會卡住，所有終端機都不更新。只排 default mode，多個請求才會依序詢問。
+        [NSRunLoop.mainRunLoop performInModes:@[NSDefaultRunLoopMode] block:^{answerClipboard(surface,mimes,contents,available,state,request);}];
+    } @catch(NSException *exception) {
+        clipboardFailed(surface,exception);
+        if(surface.surface)ghostty_surface_deny_clipboard_request(surface.surface,state);
+    }
 }
+// 可能在引擎持有 renderer 鎖時被呼叫（copy-on-select），不可呼叫 ghostty_surface_*。
 static void writeClipboard(void *data,ghostty_clipboard_e clipboard,const ghostty_clipboard_content_s *contents,size_t count,bool confirm) {
+    // macOS 沒有獨立的選取剪貼簿，寫進系統剪貼簿會讓誤選蓋掉資料，所以只處理 STANDARD。
+    // copy-on-select 設為 true／clipboard 時，引擎會直接寫 STANDARD，不受這裡影響。
+    if(clipboard!=GHOSTTY_CLIPBOARD_STANDARD)return;
     HGSurface *surface=(__bridge HGSurface *)data;
-    // copy-on-select 寫的是 SELECTION；macOS 沒有獨立選取剪貼簿，寫進系統剪貼簿會讓誤選蓋掉資料，所以忽略。
-    if(clipboard==GHOSTTY_CLIPBOARD_SELECTION){(void)surface;return;}
-    if(confirm){NSAlert *alert=[NSAlert new];alert.messageText=L(@"native.clipboardWriteTitle",@"Allow the terminal to write to the clipboard?");[alert addButtonWithTitle:L(@"native.allow",@"Allow")];[alert addButtonWithTitle:L(@"native.cancel",@"Cancel")];if([alert runModal]!=NSAlertFirstButtonReturn)return;}
-    for(size_t i=0;i<count;i++)if(strcmp(contents[i].mime,"text/plain")==0){[NSPasteboard.generalPasteboard clearContents];[NSPasteboard.generalPasteboard setString:str(contents[i].data) forType:NSPasteboardTypeString];break;}
-    (void)surface;
+    @try {
+        NSString *text=nil;
+        for(size_t i=0;i<count;i++)if(strcmp(contents[i].mime,"text/plain")==0){text=[[NSString alloc] initWithBytes:contents[i].data length:contents[i].len encoding:NSUTF8StringEncoding];break;}
+        if(!text)return;
+        if(!confirm){[NSPasteboard.generalPasteboard clearContents];[NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];return;}
+        // 引擎返回後才開對話框，原因同 confirmClipboard。
+        [NSRunLoop.mainRunLoop performInModes:@[NSDefaultRunLoopMode] block:^{
+            @try {
+                NSAlert *alert=[NSAlert new];alert.messageText=L(@"native.clipboardWriteTitle",@"Allow the terminal to write to the clipboard?");
+                [alert addButtonWithTitle:L(@"native.allow",@"Allow")];[alert addButtonWithTitle:L(@"native.cancel",@"Cancel")];
+                if([alert runModal]!=NSAlertFirstButtonReturn)return;
+                [NSPasteboard.generalPasteboard clearContents];[NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];
+            } @catch(NSException *exception) {clipboardFailed(surface,exception);}
+        }];
+    } @catch(NSException *exception) {clipboardFailed(surface,exception);}
 }
 static void closeSurface(void *data,bool alive) {
     HGSurface *surface=(__bridge HGSurface *)data;if(!surface.closing)emit(surface.owner,@{@"type":@"close-surface",@"id":surface.identifier,@"alive":@(alive)});
@@ -848,7 +907,7 @@ static NSDictionary *configurationInfo(void) {
     ghostty_config_color_s cursor={255,255,255};getConfig("cursor-color",&cursor);
     float fontSize=15;getConfig("font-size",&fontSize);
     ghostty_string_s path=ghostty_config_open_path();NSString *configPath=path.ptr?[[NSString alloc] initWithBytes:path.ptr length:path.len encoding:NSUTF8StringEncoding]:@"";ghostty_string_free(path);
-    return @{@"version":@"1.3.1",@"path":configPath ?: @"",@"background":hexColor(backgroundColor()),@"foreground":[NSString stringWithFormat:@"#%02x%02x%02x",fg.r,fg.g,fg.b],@"opacity":@(numberConfig("background-opacity",1)),@"fontSize":@(fontSize),@"diagnostics":diagnostics};
+    return @{@"version":@"1.4.0",@"path":configPath ?: @"",@"background":hexColor(backgroundColor()),@"foreground":[NSString stringWithFormat:@"#%02x%02x%02x",fg.r,fg.g,fg.b],@"opacity":@(numberConfig("background-opacity",1)),@"fontSize":@(fontSize),@"diagnostics":diagnostics};
 }
 static void reloadConfig(void) {
     ghostty_config_t fresh=ghostty_config_new();ghostty_config_load_default_files(fresh);ghostty_config_load_recursive_files(fresh);ghostty_config_finalize(fresh);
@@ -943,7 +1002,7 @@ static bool nativeAction(ghostty_app_t app,ghostty_target_s target,ghostty_actio
         case GHOSTTY_ACTION_SHOW_CHILD_EXITED:event=@{@"type":@"exited",@"id":identifier,@"code":@(action.action.child_exited.exit_code)};break;
         case GHOSTTY_ACTION_OPEN_CONFIG:{ghostty_string_s path=ghostty_config_open_path();NSString *p=path.ptr?[[NSString alloc] initWithBytes:path.ptr length:path.len encoding:NSUTF8StringEncoding]:nil;if(p)[NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:p]];ghostty_string_free(path);return true;}
         case GHOSTTY_ACTION_RELOAD_CONFIG:dispatch_async(dispatch_get_main_queue(),^{reloadConfig();});return true;
-        case GHOSTTY_ACTION_INITIAL_SIZE:return true; // 終端機跟隨視窗，不反過來依終端機大小改視窗
+        case GHOSTTY_ACTION_INITIAL_SIZE:case GHOSTTY_ACTION_RESIZE_WINDOW:return true; // 終端機跟隨視窗，不反過來依終端機大小改視窗
         case GHOSTTY_ACTION_SIZE_LIMIT:return true;
         case GHOSTTY_ACTION_CELL_SIZE:return true;
         case GHOSTTY_ACTION_TOGGLE_FULLSCREEN:[window toggleFullScreen:nil];return true;
@@ -988,6 +1047,8 @@ static bool nativeAction(ghostty_app_t app,ghostty_target_s target,ghostty_actio
             return true;
         }
         case GHOSTTY_ACTION_PROGRESS_REPORT:case GHOSTTY_ACTION_COMMAND_FINISHED:case GHOSTTY_ACTION_KEY_SEQUENCE:case GHOSTTY_ACTION_KEY_TABLE:case GHOSTTY_ACTION_READONLY:return true;
+        case GHOSTTY_ACTION_SELECTION_CHANGED:return true; // 引擎此時持有 renderer 鎖，不可呼叫會取鎖的 ghostty_surface_*
+        case GHOSTTY_ACTION_SET_WINDOW_TITLE:case GHOSTTY_ACTION_EXPORT_TERMINAL_IO:case GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW:return false; // 不支援，也不跳警告
         case GHOSTTY_ACTION_UNDO:event=@{@"type":@"undo"};break;
         case GHOSTTY_ACTION_REDO:event=@{@"type":@"redo"};break;
         default:emit(owner,@{@"type":@"warning",@"message":[NSString stringWithFormat:@"此原生宿主尚未實作 Ghostty action %d",action.tag]});return false;
@@ -1220,6 +1281,9 @@ static void applyCutout(HGSurface *s,NSView *web) {
     CGPathRelease(path);
     s.layer.mask=mask;
 }
+static void setOccluded(HGSurface *s,BOOL occluded) {
+    s.occluded=occluded;ghostty_surface_set_occlusion(s.surface,!occluded);
+}
 // 網頁座標（左上為原點）的矩形 → 原生 view 的 frame，並同步 Ghostty 大小與遮罩。
 static void placeSurface(HGSurface *s,NSView *web,NSRect rect) {
     if(!web.isFlipped)rect.origin.y=web.bounds.size.height-rect.origin.y-rect.size.height;
@@ -1228,7 +1292,13 @@ static void placeSurface(HGSurface *s,NSView *web,NSRect rect) {
     // 畫面停在舊內容（殘影）。對齊到裝置像素，兩邊算出的像素數才會一致。
     rect=[s.superview backingAlignedRect:rect options:NSAlignAllEdgesNearest];
     s.frame=rect;s.hidden=s.suspended||rect.size.width<1||rect.size.height<1;
-    if(s.surface){ghostty_surface_set_occlusion(s.surface,!s.hidden);if(!s.hidden)[s syncSize];}
+    if(s.surface){
+        // 隱藏時引擎已清空畫面緩衝，layer 卻還指著它；大小沒變就不會自動重繪，會先閃一次空白。只在重新顯示時要求同步重繪。
+        BOOL reappearing=s.occluded&&!s.hidden;
+        setOccluded(s,s.hidden);if(!s.hidden)[s syncSize];
+        // 主執行緒卡住時，隱藏前排隊的舊畫面會在同步重繪之後才設進 layer（已被清空），所以排在它後面再請引擎重畫一次。
+        if(reappearing){[s.layer setNeedsDisplay];dispatch_async(dispatch_get_main_queue(),^{if(s.surface)ghostty_surface_refresh(s.surface);});}
+    }
     applyCutout(s,web);
 }
 // 視窗縮放（含雙擊標題列的動畫）途中，網頁要等動畫結束才會送來新的 layout；
@@ -1336,7 +1406,7 @@ char *hg_command(void *windowPointer,const char *labelString,const char *resourc
             // 所以不是由 focus op 接著呼叫的 layout（尺寸變動、cwd 事件…）會把鍵盤焦點弄丟。記住它，布局後還原。
             HGSurface *keepFocus=[window.firstResponder isKindOfClass:[HGSurface class]]?(HGSurface *)window.firstResponder:nil;
             HGSurface *keepCopy=copyOnClear; // 隱藏時 AppKit 可能暫時把焦點交給別的終端機，這不算換終端機
-            for(HGSurface *s in surfaces.allValues)if([s.owner isEqualToString:label]){s.hidden=YES;s.floating=NO;if(s.surface)ghostty_surface_set_occlusion(s.surface,false);}
+            for(HGSurface *s in surfaces.allValues)if([s.owner isEqualToString:label]){s.hidden=YES;s.floating=NO;}
             NSMutableArray<HGSurface *> *placed=[NSMutableArray array];NSRect area=NSZeroRect;
             for(NSDictionary *r in rects){HGSurface *s=surfaces[r[@"id"]];if(!s||![s.owner isEqualToString:label])continue;s.suspended=[req[@"suspended"] boolValue];s.floating=[r[@"floating"] boolValue];
                 s.layoutRect=NSMakeRect([r[@"x"] doubleValue]*ratio,[r[@"y"] doubleValue]*ratio,[r[@"width"] doubleValue]*ratio,[r[@"height"] doubleValue]*ratio);
@@ -1344,6 +1414,8 @@ char *hg_command(void *windowPointer,const char *labelString,const char *resourc
                 if(!s.floating)area=NSUnionRect(area,s.layoutRect);
                 [placed addObject:s];
             }
+            // 只有這次不顯示的才標成 occluded：引擎會立刻釋放它的 GPU 資源，要顯示的（由 placeSurface 標示）若短暫變成 false 會拆掉重建而閃爍。
+            for(HGSurface *s in surfaces.allValues)if([s.owner isEqualToString:label]&&s.surface&&![placed containsObject:s])setOccluded(s,YES);
             // 浮動外框與終端機在同一次 layout 更新，拖曳時洞和終端機才不會錯開。
             NSDictionary *frame=[req[@"floatFrame"] isKindOfClass:NSDictionary.class]?req[@"floatFrame"]:nil;
             setCutout(label,@"float",@{@"x":@([frame[@"x"] doubleValue]*ratio),@"y":@([frame[@"y"] doubleValue]*ratio),@"width":@([frame[@"width"] doubleValue]*ratio),@"height":@([frame[@"height"] doubleValue]*ratio)});

@@ -60,7 +60,10 @@ NSApp sendEvent → tao TaoWindow sendEvent:（Rust extern "C"）→ NSWindow
 
 ## 選取與複製時機
 
-- 選取（拖曳、雙擊、三擊）本身不複製。`runtime.supports_selection_clipboard=true` 讓 Ghostty 的 copy-on-select 寫到 SELECTION，`writeClipboard` 會忽略；沒設的話它會退回寫進標準剪貼簿。
+- 選取（拖曳、雙擊、三擊）本身不複製。Ghostty 1.4.0 的 `copy-on-select` 在 macOS 預設是 `none`。
+  - 設為 `true`／`clipboard`／`both` 時，選取後引擎會直接寫進系統剪貼簿（STANDARD），這是使用者自己選的，不攔截。
+  - `primary` 與 `both` 會另外寫 SELECTION，`writeClipboard` 一律忽略。
+  - `runtime.supports_selection_clipboard=true` 要保留：中鍵貼上（`middle-click-action = primary-paste`）靠它讀 SELECTION，`readClipboard` 給的是系統剪貼簿內容。
 - 選取被取消時才複製：`copySelectionBeforeClear` 在左鍵按下（`handleMouseButton:`）與非 Esc、非 ⌘ 的 `handleKeyDown:` 開頭呼叫。
   - 例外：焦點換到另一個終端機（分割窗格、浮動頁籤、其他頁籤）時，若它留有舊選取，點擊或打字取消這段舊選取時不複製，之後恢復。否則在 a 按 ⌘C 後點進 b，或在 b 先打 `sudo ` 再按 ⌘V，剪貼簿會被 b 的舊選取蓋掉。不論是直接點進 b、點 b 的頁籤、⌘數字或拖浮動標題列取得焦點都一樣。
   - 拖曳選取本身就是第一次左鍵按下，所以新選取取消時照常複製。取得焦點時沒有舊選取，也不跳過（例如之後按 ⌘A 再點擊，仍會複製）。

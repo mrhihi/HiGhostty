@@ -6,6 +6,7 @@
 - 放開滑鼠、雙擊（回 0.5）、鍵盤 resize／equalize 後呼叫 `scheduleSessionSave()`；比例隨 `savedTree` 存進 session／收藏。zoom 時沒有分隔線。
 - 視窗縮放途中（尤其雙擊標題列的縮放動畫）網頁收不到 resize，要等動畫結束才送 `layout`。`bridge.m` 的 `observeWindowResize` 監聽 `NSWindowDidResizeNotification`，依最近一次 layout 的位置（`layoutRect`／`layoutArea`／`layoutWebSize`）先調整終端機，之後的 `layout` 再校正。模型是「終端機區域的左／上邊界固定、右／下邊距固定，減少的寬高全由區域吸收（放大時不跟隨：縮放動畫期間網頁內容不更新，終端機先長大會超出畫面上看得到的介面，等動畫結束的 `layout` 再補上），區域內的窗格才按比例」；不可改回整體按比例（側邊欄、標題列是固定尺寸，整體按比例會讓左邊界在動畫中超前或落後）。這條路徑不可隱藏 view 或搶焦點。浮動頁籤的窗格不併入 `layoutArea`，縮放途中也不按比例縮放，只重新對齊網頁左上角，等下一次 `layout` 校正；詳見 `docs/float-pane.md`。
 - 縮放剛結束（0.25 秒內）若 `layout` 的 `viewportWidth` 與網頁寬度不符，代表網頁還用舊寬度排版，該請求視為過時直接略過；`layout` 的座標換算只有 `viewportWidth` 一個比例，過時請求會把 y 與高度也乘錯。
+- `layout` 不可讓可見的終端機短暫變成 occluded：先算出這次要顯示哪些，只對其餘的呼叫 `ghostty_surface_set_occlusion(false)`。Ghostty 1.4.0 在隱藏時會立刻釋放 GPU 資源，也可能向程式回報可見狀態；先全部標成隱藏再恢復，拖分隔線時每一幀都會拆掉重建畫面。occlusion 一律經 `setOccluded` 設定；`placeSurface` 靠它記的狀態，只在「隱藏後重新顯示」時要求 layer 同步重繪，否則大小沒變時會先閃一次已清空的畫面。
 - frame 必須對齊裝置像素（`placeSurface` 的 `backingAlignedRect`）：libghostty 會丟棄大小與 layer 邊界不符的畫面，帶小數的 frame 會讓畫面停在舊內容。
 
 ## 驗收清單

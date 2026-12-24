@@ -4,7 +4,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  writeFileSync,
   cpSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -30,13 +29,13 @@ function download(url, dest, hash) {
   )
     throw new Error(`Checksum mismatch: ${dest}`);
 }
-const archive = path.join(cache, "ghostty-1.3.1.tar.gz");
+const archive = path.join(cache, "ghostty-1.4.0.tar.gz");
 download(
-  "https://codeload.github.com/ghostty-org/ghostty/tar.gz/refs/tags/v1.3.1",
+  "https://codeload.github.com/ghostty-org/ghostty/tar.gz/refs/tags/v1.4.0",
   archive,
-  "265837d3026b433f0e6b4e49d43153b915b0a19513f7edd8a8e693c559bd415b",
+  "2e2a2516f9bea89a4991ad7c9401b77682eed366387a5b1d7c629472b5d11a43",
 );
-const source = path.join(cache, "ghostty-1.3.1");
+const source = path.join(cache, "ghostty-1.4.0");
 if (!existsSync(source)) run("tar", ["-xzf", archive]);
 let zig = process.env.HIGHOSTTY_ZIG;
 if (!zig) {
@@ -60,33 +59,24 @@ if (!zig) {
       "SDK arm64e stubs: using Rosetta-hosted Zig to build the universal library.",
     );
   }
-  const zigArchive = path.join(cache, `zig-${arch}-macos-0.15.2.tar.xz`);
+  const zigArchive = path.join(cache, `zig-${arch}-macos-0.17.0.tar.xz`);
   download(
-    `https://ziglang.org/download/0.15.2/zig-${arch}-macos-0.15.2.tar.xz`,
+    `https://ziglang.org/download/0.17.0/zig-${arch}-macos-0.17.0.tar.xz`,
     zigArchive,
     arch === "aarch64"
-      ? "3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b"
-      : "375b6909fc1495d16fc2c7db9538f707456bfc3373b14ee83fdd3e22b3d43f7f",
+      ? "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a"
+      : "4f9a1c5269aa17ebda5e6d3c2b89d6cbf36f7d2b22a0306e9ab98f25f95529c6",
   );
-  zig = path.join(cache, `zig-${arch}-macos-0.15.2/zig`);
+  zig = path.join(cache, `zig-${arch}-macos-0.17.0/zig`);
   if (!existsSync(zig)) run("tar", ["-xJf", zigArchive]);
 }
-const libcxx = path.join(
-  path.dirname(zig),
-  "lib/libcxx/include/__random/clamp_to_integral.h",
-);
-if (existsSync(libcxx))
-  writeFileSync(
-    libcxx,
-    readFileSync(libcxx, "utf8").replace(", INFINITY)", ", __builtin_inff())"),
-  );
 run("python3", [path.join(repo, "scripts/patch-ghostty.py"), source]);
+// Zig 0.17 的 build 已移除 --global-cache-dir
+process.env.ZIG_GLOBAL_CACHE_DIR = path.join(cache, "zig-cache");
 run(
   zig,
   [
     "build",
-    "--global-cache-dir",
-    path.join(cache, "zig-cache"),
     "-Doptimize=ReleaseFast",
     "-Dapp-runtime=none",
     "-Demit-exe=false",
@@ -94,7 +84,7 @@ run(
     "-Demit-macos-app=false",
     "-Dsentry=false",
     "-Di18n=false",
-    "-Dversion-string=1.3.1",
+    "-Dversion-string=1.4.0",
   ],
   source,
 );
@@ -105,4 +95,4 @@ cpSync(
 cpSync(path.join(source, "zig-out/share"), path.join(vendor, "share"), {
   recursive: true,
 });
-console.log("Ghostty 1.3.1 universal library and resources ready.");
+console.log("Ghostty 1.4.0 universal library and resources ready.");

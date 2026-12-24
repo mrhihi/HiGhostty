@@ -6,7 +6,7 @@ fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let vendor = manifest.join("vendor");
     if !vendor.join("libghostty.a").exists() {
-        panic!("Run npm run native:bootstrap to build Ghostty 1.3.1 first");
+        panic!("Run npm run native:bootstrap to build Ghostty 1.4.0 first");
     }
     let mut bridge = cc::Build::new();
     bridge

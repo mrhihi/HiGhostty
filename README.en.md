@@ -2,11 +2,11 @@
 
 English | [繁體中文](README.md)
 
-macOS 13+ only. A Rust + Tauri shell embeds Ghostty 1.3.1 in a native AppKit view. CoreText and Metal handle fonts, Chinese input methods, and rendering.
+macOS 13+ only. A Rust + Tauri shell embeds Ghostty 1.4.0 in a native AppKit view. CoreText and Metal handle fonts, Chinese input methods, and rendering.
 
 ## Development and packages
 
-Requires Xcode, Rust, and Node.js 22.6+. The Ghostty bootstrap downloads and verifies a pinned Zig 0.15.2. The engine’s internal API is bound to that version’s headers; upgrades must be verified together.
+Requires Xcode, Rust, and Node.js 22.6+. The Ghostty bootstrap downloads and verifies a pinned Zig 0.17.0. The engine’s internal API is bound to that version’s headers; upgrades must be verified together.
 
 ```sh
 npm install
@@ -35,9 +35,9 @@ CARGO_TARGET_DIR=/private/tmp/highostty-target scripts/package-universal-macos.s
 
 The script keeps the arm64 app’s resources, merges the two Rust binaries, and ad-hoc signs the result. Public distribution still needs a Developer ID signature and notarization.
 
-Bootstrap keeps sources, the toolchain, and its cache in `/private/tmp/highostty-native-build`, and copies artifacts into `src-tauri/vendor` (not committed). `HIGHOSTTY_BUILD_CACHE` changes the cache location. `HIGHOSTTY_ZIG` points at a Zig 0.15.2 binary.
+Bootstrap keeps sources, the toolchain, and its cache in `/private/tmp/highostty-native-build`, and copies artifacts into `src-tauri/vendor` (not committed). `HIGHOSTTY_BUILD_CACHE` changes the cache location. `HIGHOSTTY_ZIG` points at a Zig 0.17.0 binary. After an engine version change (for example, pulling an upgrade commit), rerun `npm run native:bootstrap`; the build only checks that the library file exists, so a stale one fails at link time with `Undefined symbols`.
 
-When the Xcode 27 SDK uses arm64e libc stubs, bootstrap automatically picks the x86_64 Zig (Apple Silicon needs Rosetta). Metal shaders use the system runtime compiler, so no offline Metal toolchain is required. Compatibility patches touch only the downloaded sources and toolchain, not the system SDK.
+When the Xcode 27 SDK uses arm64e libc stubs, bootstrap automatically picks the x86_64 Zig (Apple Silicon needs Rosetta). Metal shaders use the system runtime compiler, so no offline Metal toolchain is required. Compatibility patches touch only the downloaded Ghostty sources, not the toolchain or the system SDK.
 
 On exFAT, AppleDouble `._` files are read by Tauri as config. Prefer an APFS working copy, and keep the Cargo target directory on `/private/tmp`. If a capability file fails with a UTF-8 error, remove `src-tauri/capabilities/._*` and rebuild.
 

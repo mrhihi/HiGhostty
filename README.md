@@ -2,11 +2,11 @@
 
 [English](README.en.md) | 繁體中文
 
-僅支援 macOS 13+。Rust + Tauri 管理介面，AppKit 原生視圖內嵌 Ghostty 1.3.1，以 CoreText 與 Metal 處理字型、中文輸入法及畫面。
+僅支援 macOS 13+。Rust + Tauri 管理介面，AppKit 原生視圖內嵌 Ghostty 1.4.0，以 CoreText 與 Metal 處理字型、中文輸入法及畫面。
 
 ## 開發與安裝包
 
-需要 Xcode、Rust、Node.js 22.6+；Ghostty bootstrap 會下載並驗證固定版本的 Zig 0.15.2。引擎內部 API 與同版標頭綁定，升版必須一起驗證。
+需要 Xcode、Rust、Node.js 22.6+；Ghostty bootstrap 會下載並驗證固定版本的 Zig 0.17.0。引擎內部 API 與同版標頭綁定，升版必須一起驗證。
 
 ```sh
 npm install
@@ -35,9 +35,9 @@ CARGO_TARGET_DIR=/private/tmp/highostty-target scripts/package-universal-macos.s
 
 封裝腳本沿用 arm64 app 的資源，合併兩個 Rust 執行檔並做 ad-hoc 簽署。正式散布仍需 Developer ID 簽署及公證。
 
-bootstrap 將編譯來源、工具鏈、cache 放在 `/private/tmp/highostty-native-build`，複製產物至 `src-tauri/vendor`（不進版控）。可用 `HIGHOSTTY_BUILD_CACHE` 改變 cache 位置，或以 `HIGHOSTTY_ZIG` 指定 Zig 0.15.2。
+bootstrap 將編譯來源、工具鏈、cache 放在 `/private/tmp/highostty-native-build`，複製產物至 `src-tauri/vendor`（不進版控）。可用 `HIGHOSTTY_BUILD_CACHE` 改變 cache 位置，或以 `HIGHOSTTY_ZIG` 指定 Zig 0.17.0。引擎版本更新後（例如 pull 到升版的 commit）要重跑 `npm run native:bootstrap`；建置只檢查函式庫檔案是否存在，沿用舊檔會在連結時出現 `Undefined symbols`。
 
-Xcode 27 的 SDK 使用 arm64e libc stubs 時，bootstrap 自動選 x86_64 Zig（Apple Silicon 需 Rosetta）。Metal shader 使用系統執行期編譯器，無需額外安裝離線 Metal Toolchain。相容補丁僅修改下載的來源／工具鏈，不更動系統 SDK。
+Xcode 27 的 SDK 使用 arm64e libc stubs 時，bootstrap 自動選 x86_64 Zig（Apple Silicon 需 Rosetta）。Metal shader 使用系統執行期編譯器，無需額外安裝離線 Metal Toolchain。相容補丁僅修改下載的 Ghostty 來源，不更動工具鏈與系統 SDK。
 
 若專案在 exFAT，AppleDouble `._` 檔會被 Tauri 當成設定檔讀取；請優先在 APFS 工作，並把 Cargo target 放在 `/private/tmp`。權限檔若出現 UTF-8 錯誤，清理 `src-tauri/capabilities/._*` 後重建。
 
