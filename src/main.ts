@@ -2147,7 +2147,7 @@ async function restoreSnapshot(value: { tabs?: SavedTab[] }) {
     for (const [position, saved] of (value.tabs || []).entries()) {
       const paths = saved.paths.filter(Boolean);
       if (!paths.length) continue;
-      await newSurface(paths[0], undefined, undefined, { command: saved.command, commandInShell: saved.commandInShell, env: normalizeEnv(saved.env), tmux: saved.tmux, tmuxHideStatus: saved.tmuxHideStatus, tmuxSession: saved.tmuxSessions?.[0] });
+      await newSurface(paths[0], undefined, undefined, { command: saved.command, commandInShell: saved.commandInShell, env: normalizeEnv(saved.env), tmux: saved.tmux, tmuxHideStatus: saved.tmuxHideStatus, tmuxSession: saved.tmuxSessions?.[0], favoriteId: saved.favoriteId });
       const tab = active!;
       const ids = [tab.focused];
       for (const path of paths.slice(1)) {
