@@ -65,7 +65,7 @@
 新增或調整規則時：補 `tests/attention.test.mjs` 案例，並確認內建檔通過 `tests/prompt-rules.test.mjs`。
 
 ## 驗收清單
-- 背景頁籤 `sleep 3; printf '\a'` → 頁籤列標色＋鈴鐺 +1；切到該頁籤後消失。
+- 背景頁籤 `sleep 3; printf '\a'` → 頁籤列出現閃點與 pill（底色不變）＋鈴鐺 +1；切到該頁籤後消失。
 - `printf '\e]9;hi\a'` 出現通知項目。
 - 背景頁籤的 agent（Claude Code／Codex／Antigravity）跳出權限、計畫核准、工作區信任詢問，數秒後卡片顯示類型、問題、選項與選取項；回答後清除。
 - 背景頁籤 `printf 'Continue? [y/N] '; sleep 60`、`read -p "Password: "` 分類正確。

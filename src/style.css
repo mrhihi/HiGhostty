@@ -9,6 +9,7 @@
   --hover: rgb(255 255 255 / .05);
   --pressed: rgb(255 255 255 / .08);
   --selected: rgb(119 223 192 / .13);
+  --tab-active: rgb(255 255 255 / .14);
   --text: #d7e0ef;
   --text-muted: #8b97a8;
   --text-faint: #5d6878;
@@ -51,18 +52,17 @@ main { display: flex; height: calc(100dvh - 68px); min-width: 0; }
 #tab-strip[hidden] { display: none; }
 .strip-btn { position: relative; flex: 0 0 auto; width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--radius-row); color: var(--text-muted); font-size: 14px; font-weight: 600; }
 .strip-btn:hover { background: var(--hover); color: var(--text); }
-.strip-btn.active { background: var(--selected); color: var(--accent); }
+.strip-btn.active { background: var(--tab-active); color: var(--text); }
 .strip-btn.exited { opacity: .45; }
 .strip-btn[style*="--group-color"] { box-shadow: inset 2px 0 0 var(--group-color); }
 .strip-btn .strip-key { position: absolute; right: 2px; bottom: 0; font-size: 10px; line-height: 12px; }
 .strip-btn .strip-alert { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--attention); }
-.strip-btn.has-alert { background: rgb(255 198 107 / .16); box-shadow: inset 2px 0 0 var(--attention); color: var(--attention); }
-.strip-btn.has-alert.active { background: var(--selected); }
-.strip-btn.has-alert svg, .strip-btn.has-alert { animation: alert-pulse 1.4s ease-in-out infinite; }
-.strip-btn.has-alert[data-alert="maybe"] { background: rgb(255 198 107 / .07); box-shadow: inset 2px 0 0 rgb(255 198 107 / .45); animation: none; }
-.strip-btn.has-alert[data-alert="maybe"] svg { animation: none; }
+/* Only the icon and dot pulse: animating the button would blink the active background too. */
+.strip-btn.has-alert { color: var(--attention); }
+.strip-btn.has-alert svg, .strip-btn.has-alert .strip-alert { animation: alert-pulse 1.4s ease-in-out infinite; }
+.strip-btn.has-alert[data-alert="maybe"] svg, .strip-btn.has-alert[data-alert="maybe"] .strip-alert { animation: none; }
 .strip-btn.has-alert[data-alert="maybe"] .strip-alert { background: transparent; border: 1px solid var(--attention); width: 6px; height: 6px; }
-@media (prefers-reduced-motion: reduce) { .strip-btn.has-alert, .strip-btn.has-alert svg { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .strip-btn.has-alert svg, .strip-btn.has-alert .strip-alert { animation: none; } }
 #drawer-primary, #drawer-detail { flex: 0 0 auto; height: 100%; overflow: hidden; transition: width 160ms cubic-bezier(.2,.8,.2,1); }
 #drawer-primary { background: var(--surface-1); }
 #drawer-detail { background: var(--surface-2); }
@@ -157,7 +157,7 @@ body:not(.term-pointer) .row:hover { background: var(--hover); }
 .group-children[hidden] { display: none; }
 .group-children .row { height: 32px; }
 .group-children .status-dot { width: 6px; height: 6px; flex-basis: 6px; }
-.tab-block.grouped .row.selected { background: color-mix(in srgb, var(--group-color) 16%, transparent); }
+.tab-block.grouped .favorite-workspace-row.selected { background: color-mix(in srgb, var(--group-color) 16%, transparent); }
 .group-open-all { margin-bottom: 8px; }
 .row-chevron { color: var(--text-faint); display: grid; }
 .row-chevron svg { width: 14px; height: 14px; }
@@ -169,6 +169,8 @@ body:not(.term-pointer) .row:hover { background: var(--hover); }
 .favorite-icon { display: grid; color: var(--text-muted); }
 /* Tab row end: the ⌘N hint at rest; the "more" button floats over it on hover so the label never reflows. */
 .tab-row { position: relative; cursor: pointer; }
+/* A tab's background only means "selected"; alerts use the dot, icon and pill. The id keeps it above the row hover. */
+#tabs .tab-row.selected { background: var(--tab-active); }
 .tab-slot { flex: 0 0 auto; position: relative; display: flex; align-items: center; justify-content: flex-end; width: 28px; height: 22px; margin-left: auto; }
 .tab-key { font-family: inherit; font-size: 13px; line-height: 1; color: var(--text-faint); letter-spacing: .02em; transition: opacity 100ms; }
 .row.selected .tab-key { color: var(--text-muted); }
@@ -189,7 +191,7 @@ body:not(.term-pointer) .row:hover { background: var(--hover); }
 #workspace.subtabs-bottom #subtabs { order: 1; }
 .subtab { position: relative; flex: 0 1 auto; min-width: 72px; max-width: 220px; height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 2px 0 8px; border-radius: var(--radius-row); cursor: pointer; user-select: none; -webkit-user-select: none; }
 .subtab:hover { background: var(--hover); }
-.subtab.active { background: var(--selected); }
+.subtab.active { background: var(--tab-active); }
 .subtab.active .row-label { color: var(--text); font-weight: 500; }
 .subtab .row-label { flex: 1 1 auto; }
 .subtab .inline-rename { min-height: 0; height: 22px; padding: 0 6px; flex: 1 1 auto; }
@@ -410,13 +412,11 @@ pre { white-space: pre-wrap; max-height: 240px; overflow: auto; }
 #bell-count[hidden], #rail-alert[hidden] { display: none; }
 #bell-btn.has-alert { color: var(--attention); }
 .rail-btn #rail-alert { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--attention); }
-.tab-row.has-alert, .subtab.has-alert { background: rgb(255 198 107 / .1); box-shadow: inset 2px 0 0 var(--attention); }
 .tab-row.has-alert .status-dot, .subtab.has-alert .status-dot { background: var(--attention); border: 0; opacity: 1; animation: alert-pulse 1.4s ease-in-out infinite; }
 @keyframes busy-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 :is(.tab-row, .subtab).busy:not(.has-alert) .status-dot:not(.exited):not(.inactive), :is(.tab-row, .subtab).busy:not(.has-alert) .ai-mark:not(.exited) { animation: busy-breathe 1.2s ease-in-out infinite; }
 .strip-btn.busy:not(.has-alert):not(.exited) { animation: busy-breathe 1.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { :is(.tab-row, .subtab).busy .status-dot, :is(.tab-row, .subtab).busy .ai-mark, .strip-btn.busy { animation: none; } }
-:is(.tab-row, .subtab).has-alert[data-alert="maybe"] { background: rgb(255 198 107 / .05); box-shadow: inset 2px 0 0 rgb(255 198 107 / .45); }
 :is(.tab-row, .subtab).has-alert .row-label { font-weight: 600; }
 .tab-status { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-muted); opacity: 0.85; }
 .ai-mark { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; font-size: 12px; line-height: 1; color: var(--group-color, var(--accent)); }
