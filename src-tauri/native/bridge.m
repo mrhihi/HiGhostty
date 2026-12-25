@@ -852,15 +852,53 @@ static ghostty_clipboard_read_result_e readClipboard(void *data,ghostty_clipboar
     ghostty_surface_complete_clipboard_request(surface.surface,&complete,state); // 需要確認時會同步呼叫 confirmClipboard
     return GHOSTTY_CLIPBOARD_READ_STARTED;
 }
+// 貼上確認框的預覽：前 5 行、每行 80 字；看不見或會改變排列的字元換成可見符號，免得藏住要執行的內容。
+static NSString *pastePreview(NSString *text) {
+    const NSUInteger maxLines=5,maxChars=80;
+    text=[[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    NSMutableArray<NSString *> *lines=[[text componentsSeparatedByString:@"\n"] mutableCopy];
+    // 結尾的換行等同按下 Enter，但不會多出一行，所以標出來。
+    if(lines.count>1&&!lines.lastObject.length){[lines removeLastObject];lines[lines.count-1]=[lines.lastObject stringByAppendingString:@"⏎"];}
+    NSMutableArray<NSString *> *shown=[NSMutableArray array];
+    for(NSString *full in lines){
+        if(shown.count==maxLines)break;
+        NSString *line=full;
+        if(line.length>maxChars)line=[[line substringToIndex:[line rangeOfComposedCharacterSequenceAtIndex:maxChars].location] stringByAppendingString:@"…"];
+        NSMutableString *visible=[NSMutableString string];
+        for(NSUInteger i=0;i<line.length;i++){
+            unichar c=[line characterAtIndex:i];
+            if(c=='\t')[visible appendString:@"    "];
+            else if(c<0x20)[visible appendFormat:@"%C",(unichar)(0x2400+c)];
+            else if(c==0x7f)[visible appendString:@"␡"];
+            else if((c>=0x80&&c<0xa0)||(c>=0x200b&&c<=0x200f&&c!=0x200d)||(c>=0x2028&&c<=0x202e)||(c>=0x2060&&c<=0x2069)||c==0xfeff)[visible appendFormat:@"<U+%04X>",c];
+            else [visible appendFormat:@"%C",c];
+        }
+        [shown addObject:visible];
+    }
+    if(lines.count>maxLines)[shown addObject:[L(@"native.pasteMore",@"… ({n} lines in total)") stringByReplacingOccurrencesOfString:@"{n}" withString:@(lines.count).stringValue]];
+    return [shown componentsJoinedByString:@"\n"];
+}
+static NSView *pastePreviewView(NSString *text) {
+    NSTextField *label=[NSTextField labelWithString:pastePreview(text)];
+    label.font=[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];label.textColor=NSColor.secondaryLabelColor;
+    label.alignment=NSTextAlignmentLeft;label.lineBreakMode=NSLineBreakByClipping;label.maximumNumberOfLines=0;
+    [label sizeToFit];NSSize size=label.frame.size;label.frame=NSMakeRect(0,0,MIN(MAX(size.width,220),560),size.height);
+    return label;
+}
 // 使用者決定後回覆引擎；mimes 與 available 的每一項都含結尾 NUL。
 static void answerClipboard(HGSurface *surface,NSArray<NSData *> *mimes,NSArray<NSData *> *contents,NSArray<NSData *> *available,void *state,ghostty_clipboard_request_e request) {
     if(!surface.surface)return;
     BOOL allowed=NO;
     @try {
-        NSAlert *alert=[NSAlert new];
-        if(request==GHOSTTY_CLIPBOARD_REQUEST_KITTY_WRITE||request==GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE)alert.messageText=L(@"native.clipboardWriteTitle",@"Allow the terminal to write to the clipboard?");
+        NSAlert *alert=[NSAlert new];BOOL paste=request==GHOSTTY_CLIPBOARD_REQUEST_PASTE;
+        if(paste){
+            // 使用者自己貼上，引擎認為內容可能直接執行（有換行而程式沒開 bracketed paste，或含貼上結束碼）。
+            alert.messageText=L(@"native.pasteTitle",@"Paste this text?");alert.informativeText=L(@"native.pasteBody",@"It contains line breaks or control characters, so pasting it may run commands immediately.");
+            for(NSUInteger i=0;i<contents.count;i++)if(strcmp(mimes[i].bytes,"text/plain")==0){NSString *text=[[NSString alloc] initWithData:contents[i] encoding:NSUTF8StringEncoding];if(text.length)alert.accessoryView=pastePreviewView(text);break;}
+        }
+        else if(request==GHOSTTY_CLIPBOARD_REQUEST_KITTY_WRITE||request==GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE)alert.messageText=L(@"native.clipboardWriteTitle",@"Allow the terminal to write to the clipboard?");
         else {alert.messageText=L(@"native.clipboardReadTitle",@"Allow the terminal to access the clipboard?");alert.informativeText=L(@"native.clipboardReadBody",@"A running program is requesting the clipboard contents.");}
-        [alert addButtonWithTitle:L(@"native.allow",@"Allow")];[alert addButtonWithTitle:L(@"native.cancel",@"Cancel")];
+        [alert addButtonWithTitle:paste?L(@"native.paste",@"Paste"):L(@"native.allow",@"Allow")];[alert addButtonWithTitle:L(@"native.cancel",@"Cancel")];
         allowed=[alert runModal]==NSAlertFirstButtonReturn;
     } @catch(NSException *exception) {clipboardFailed(surface,exception);}
     if(!surface.surface)return; // 對話框開著時終端機可能已關閉，沒有 surface 就無法回覆
