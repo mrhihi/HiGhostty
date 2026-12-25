@@ -7,6 +7,7 @@
   "files.viewList": "清單",
   "files.viewColumns": "直欄",
   "files.showHidden": "顯示隱藏檔",
+  "files.showHidden.title": "顯示隱藏檔（⌘⇧.）",
   "files.close.title": "關閉（⌘O／⌘0）",
   "files.collapse.title": "收合（⌘O／⌘0）",
   "files.collapse.label": "收合檔案面板",

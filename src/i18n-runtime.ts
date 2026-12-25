@@ -44,7 +44,7 @@ async function systemLanguages(): Promise<string[]> {
 
 export function applyI18n(root: ParentNode = document) {
   root.querySelectorAll<HTMLElement>("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n!); });
-  for (const name of ["title", "aria-label", "placeholder"]) {
+  for (const name of ["title", "aria-label", "placeholder", "data-tip"]) {
     root.querySelectorAll<HTMLElement>(`[data-i18n-${name}]`).forEach((el) => { el.setAttribute(name, t(el.getAttribute(`data-i18n-${name}`)!)); });
   }
 }

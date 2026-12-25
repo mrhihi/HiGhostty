@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   clampColumnWidth,
   effectiveCollapsed,
+  isHiddenToggle,
   columnChain,
   columnRootFor,
   DEFAULT_COLUMN_WIDTH,
@@ -201,4 +202,17 @@ test("shellEscape backslash-escapes only what the shell needs", () => {
   assert.equal(shellEscape("/專案/文件 一.md"), "/專案/文件\\ 一.md");
   assert.equal(shellEscape("a\nb"), "$'a\\nb'");
   assert.equal(shellEscape("a\nb'c"), "$'a\\nb\\'c'");
+});
+
+test("⌘⇧. toggles hidden files on any layout", () => {
+  const press = (key, code = "Period", mods = {}) => isHiddenToggle({ key, code, metaKey: true, shiftKey: true, altKey: false, ctrlKey: false, ...mods });
+  assert.ok(press("."));
+  assert.ok(press(">"));
+  assert.ok(press(">", "KeyE")); // Dvorak
+  assert.ok(press("ㄡ")); // Zhuyin
+  assert.ok(!press("V")); // ⌘⇧V on Dvorak
+  assert.ok(!press(".", "Period", { shiftKey: false }));
+  assert.ok(!press(".", "Period", { metaKey: false }));
+  assert.ok(!press(".", "Period", { altKey: true }));
+  assert.ok(!press(".", "Period", { ctrlKey: true }));
 });

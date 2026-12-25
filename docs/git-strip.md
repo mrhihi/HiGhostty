@@ -13,7 +13,7 @@
 
 - 獨立命令 `git_worktree` 跑 `git rev-parse --show-toplevel --git-dir --git-common-dir`（較慢，所以不併進 `git_status`：徽章先出現，worktree 資訊稍後補上，每個目錄 60 秒才重查一次），兩者 canonicalize 後不同即回傳 `{ root, main }`（`linked_worktree`，有 `cargo test`；`main` 是 common dir 的上層，即主工作樹）。
 - 頁籤／收藏列的 git 徽章前面多一個 `icons.worktree` 圖示（`.wt-icon`，12px，用獨立色票 `--worktree`，不跟 git 狀態顏色）；窗格資訊列不加圖示。
-- 徽章 tooltip 用 `src/tooltip.ts` 的 `data-tip`（無延遲，`#tooltip` 是 `position:fixed`、`pointer-events:none`），不用原生 `title`；tooltip 內容是摘要＋ worktree 目錄＋主儲存庫路徑（`gitTip`）。
+- 徽章 tooltip 用 `src/tooltip.ts` 的 `data-tip`（無延遲，伸到終端機上方時的挖洞見 `docs/files-panel.md` 的 `tooltip` slot；`#tooltip` 是 `position:fixed`、`pointer-events:none`），不用原生 `title`；tooltip 內容是摘要＋ worktree 目錄＋主儲存庫路徑（`gitTip`）。
 
 ## 刷新時機
 

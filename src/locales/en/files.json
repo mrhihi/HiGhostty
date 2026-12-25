@@ -7,6 +7,7 @@
   "files.viewList": "List",
   "files.viewColumns": "Columns",
   "files.showHidden": "Show Hidden Files",
+  "files.showHidden.title": "Show Hidden Files (⌘⇧.)",
   "files.close.title": "Close (⌘O / ⌘0)",
   "files.collapse.title": "Collapse (⌘O / ⌘0)",
   "files.collapse.label": "Collapse Files Panel",

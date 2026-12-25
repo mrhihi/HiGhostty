@@ -156,6 +156,12 @@ export function shellEscape(path: string) {
   if (/[\u0000-\u001f\u007f]/.test(path)) return `$'${path.replace(/[\\']/g, "\\$&").replace(/\n/g, "\\n").replace(/\t/g, "\\t").replace(/[\u0000-\u001f\u007f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`)}'`;
   return path.replace(/[^A-Za-z0-9_@%+=:,./~\-\u0080-\uffff]/g, "\\$&");
 }
+// ⌘⇧. like Finder. The physical key only counts when the layout types a non-ASCII character (Zhuyin…),
+// so ⌘⇧V on Dvorak (same physical key) is left alone.
+export function isHiddenToggle(event: { key: string; code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }): boolean {
+  if (!event.metaKey || !event.shiftKey || event.altKey || event.ctrlKey) return false;
+  return event.key === "." || event.key === ">" || (event.code === "Period" && event.key.charCodeAt(0) > 127);
+}
 // The list collapses to an icon rail only while a preview is showing next to it; with no preview
 // (closed, or the overlay too narrow for it) the list is always expanded.
 export const effectiveCollapsed = (collapsed: boolean, previewVisible: boolean): boolean => collapsed && previewVisible;

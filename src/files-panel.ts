@@ -14,6 +14,7 @@ import {
   columnRootFor,
   DEFAULT_COLUMN_WIDTH,
   effectiveCollapsed,
+  isHiddenToggle,
   formatDate,
   formatSize,
   initialFiles,
@@ -104,7 +105,7 @@ export function initFilesPanel(host: FilesHost) {
 <nav id="files-crumbs" class="files-crumbs" aria-label="Current Location" data-i18n-aria-label="files.crumbs.label"></nav>
 <button id="files-follow" class="icon-btn" title="Return to Terminal's Directory" aria-label="Return to Terminal's Directory" data-i18n-title="files.follow" data-i18n-aria-label="files.follow" hidden>${extraIcons.follow}</button>
 <div class="files-view-switch" role="group" aria-label="View Mode" data-i18n-aria-label="files.viewMode"><button id="files-view-list" class="icon-btn" title="List" aria-label="List" data-i18n-title="files.viewList" data-i18n-aria-label="files.viewList">${extraIcons.list}</button><button id="files-view-columns" class="icon-btn" title="Columns" aria-label="Columns" data-i18n-title="files.viewColumns" data-i18n-aria-label="files.viewColumns">${extraIcons.columns}</button></div>
-<button id="files-hidden" class="icon-btn" title="Show Hidden Files" aria-label="Show Hidden Files" data-i18n-title="files.showHidden" data-i18n-aria-label="files.showHidden" aria-pressed="false">${icons.eye}</button>
+<button id="files-hidden" class="icon-btn" title="Show Hidden Files (⌘⇧.)" aria-label="Show Hidden Files" data-i18n-title="files.showHidden.title" data-i18n-aria-label="files.showHidden" aria-pressed="false">${icons.eye}</button>
 <button id="files-list-toggle" class="icon-btn" title="Collapse File List" aria-label="Collapse File List" data-i18n-title="files.listCollapse" data-i18n-aria-label="files.listCollapse" hidden>${extraIcons.sidebar}</button>
 <button id="files-popout" class="icon-btn" title="Open in Window" aria-label="Open in Window" data-i18n-title="files.popOut" data-i18n-aria-label="files.popOut">${extraIcons.popOut}</button>
 <button id="files-close" class="icon-btn" title="Collapse (⌘O / ⌘0)" aria-label="Collapse Files Panel" data-i18n-title="${host.standalone ? "files.close.title" : "files.collapse.title"}" data-i18n-aria-label="${host.standalone ? "files.close.label" : "files.collapse.label"}">${host.standalone ? icons.close : extraIcons.collapse}</button>
@@ -930,12 +931,20 @@ export function initFilesPanel(host: FilesHost) {
     const files = state(), cwd = host.cwd();
     if (files && cwd) { update(returnToCwd(files, cwd)); load().catch(host.notify); }
   };
-  $("files-hidden").onclick = () => {
+  function toggleHidden() {
     showHidden = !showHidden;
     try { localStorage.setItem("show-hidden", String(showHidden)); } catch {}
     applyLayout();
     load().catch(host.notify);
-  };
+  }
+  $("files-hidden").onclick = toggleHidden;
+  // Clicking a button leaves the focus on <body> in WebKit, so that counts as the panel too.
+  document.addEventListener("keydown", (event) => {
+    if (!isHiddenToggle(event) || event.isComposing || !isOpen()) return;
+    if (event.target !== document.body && !panel.contains(event.target as Node)) return;
+    event.preventDefault();
+    if (!event.repeat) toggleHidden();
+  });
   $("files-popout").onclick = () => host.popOut?.();
   $("files-close").onclick = () => (host.standalone ? host.closeWindow?.() : close());
   resizer.addEventListener("pointerdown", (event) => {
