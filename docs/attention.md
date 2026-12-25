@@ -11,6 +11,7 @@
    - 同一個提示不會重複提示；按「忽略」後，同一個提示不再出現，提示變了才會再提示。
 2. **signal**：`bridge.m` 的 `RING_BELL`、`DESKTOP_NOTIFICATION` 會 emit `bell`／`notify`；標題 spinner（點字元）消失視為 agent 停下。
    - 之後若辨識出具體提示，`prompt` 會取代 `signal`。
+   - `bridge.m` 對每個終端機節流：標題與目錄每 50ms 最多送一次最新值（`emitLatest`，最後一個一定會送，其他事件送出前會先送掉暫存的），響鈴每 200ms 最多一次。不可改回逐一送：程式全速改標題時 WebView 會吃掉數 GB 記憶體並停止回應。spinner 在 50ms 內消失又出現不算停下。引擎的 `wakeup` 也要合併（`tickScheduled`），否則 main queue 會堆滿 block，主執行緒輪不到做別的事。
 
 **畫面快照**：每次提示產生時，前端用 `scan` 擷取該終端機 VIEWPORT 末 15 行存進 alert（`screen`），「待處理」卡片顯示「問題＋選項＋當時的畫面」；之後畫面變動也不會被覆蓋。
 
@@ -67,6 +68,8 @@
 ## 驗收清單
 - 背景頁籤 `sleep 3; printf '\a'` → 頁籤列出現閃點與 pill（底色不變）＋鈴鐺 +1；切到該頁籤後消失。
 - `printf '\e]9;hi\a'` 出現通知項目。
+- 背景頁籤 `printf '\e]0;⠋ x\a'; sleep 1; printf '\e]0;x\a'` → 出現「停下」提示。
+- 全速送標題與響鈴（設時間上限）時其他頁籤與 `ctl ping` 仍有回應，停止後標題是最後一個。
 - 背景頁籤的 agent（Claude Code／Codex／Antigravity）跳出權限、計畫核准、工作區信任詢問，數秒後卡片顯示類型、問題、選項與選取項；回答後清除。
 - 背景頁籤 `printf 'Continue? [y/N] '; sleep 60`、`read -p "Password: "` 分類正確。
 - 卡片顯示當時畫面；agent 繼續執行、畫面改變後該卡片內容不變。

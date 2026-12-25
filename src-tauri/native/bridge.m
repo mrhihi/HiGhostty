@@ -1,3 +1,4 @@
+#import <stdatomic.h>
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
@@ -34,8 +35,11 @@ static NSMutableArray<NSString *> *activeKeyTexts;
 static __weak HGSurface *copyOnClear;
 
 static NSMutableArray<id> *observers;
+static void flushLatest(NSString *identifier);
 static void emit(NSString *window, NSDictionary *event) {
     if (!eventCallback || shuttingDown || !window) return;
+    // 其他事件不可搶在暫存的標題／目錄之前（見 emitLatest）。
+    if (![event[@"type"] isEqual:@"title"] && ![event[@"type"] isEqual:@"cwd"]) flushLatest(event[@"id"]);
     NSData *json = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
     NSString *text = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     eventCallback(window.UTF8String, text.UTF8String);
@@ -185,6 +189,11 @@ static NSString *HGResolveTerminalPath(NSString *text,NSString *cwd,BOOL *isDir)
 @property NSString *title;
 @property NSMutableAttributedString *marked;
 @property BOOL closing;
+@property NSDictionary *pendingTitle; // 尚未送給前端的最新標題／目錄事件（emitLatest）
+@property NSDictionary *pendingCwd;
+@property NSTimeInterval lastLatest;
+@property BOOL latestScheduled;
+@property NSTimeInterval lastBell;
 @property BOOL suspended;
 @property BOOL occluded; // 上次告訴引擎的狀態；layout 會暫時全部設成 hidden，不能用 hidden 判斷
 // 最近一次 layout 的位置（網頁座標、左上為原點）與當時網頁大小；視窗縮放途中據此按比例先行跟隨。
@@ -817,7 +826,13 @@ static HGSurface *focused(NSString *owner) {
     for(HGSurface *surface in surfaces.allValues)if([surface.owner isEqualToString:owner ?: lastWindow]&&!surface.hidden&&!surface.suspended)return surface;
     return nil;
 }
-static void wakeup(void *data) { dispatch_async(dispatch_get_main_queue(),^{if(engine&&!shuttingDown)ghostty_app_tick(engine);}); }
+// 引擎每放一則訊息就會從任意執行緒呼叫一次；一次 tick 會處理全部訊息，已排好就不重複排，否則大量訊息時會堆出數百萬個 block。
+static atomic_bool tickScheduled;
+static void wakeup(void *data) {
+    if(atomic_exchange(&tickScheduled,true))return;
+    // 先清旗標再 tick：之後才放進來的訊息會重新排一次，不會漏掉。
+    dispatch_async(dispatch_get_main_queue(),^{atomic_store(&tickScheduled,false);if(engine&&!shuttingDown)ghostty_app_tick(engine);});
+}
 static void clipboardFailed(HGSurface *surface,NSException *exception) {
     emit(surface.owner,@{@"type":@"warning",@"message":[NSString stringWithFormat:@"剪貼簿存取失敗：%@ %@",exception.name,exception.reason]});
 }
@@ -971,7 +986,26 @@ static void toggleQuickTerminal(NSString *owner) {
     [window setFrame:target display:YES];[NSApp activateIgnoringOtherApps:YES];[window makeKeyAndOrderFront:nil];
     HGSurface *s=focused(owner);if(s)[window makeFirstResponder:s];
 }
-static bool nativeAction(ghostty_app_t app,ghostty_target_s target,ghostty_action_s action) {
+static void sendLatest(HGSurface *s) {
+    NSDictionary *cwd=s.pendingCwd,*title=s.pendingTitle;if(!cwd&&!title)return;
+    s.pendingCwd=nil;s.pendingTitle=nil;s.lastLatest=NSProcessInfo.processInfo.systemUptime;
+    if(cwd)emit(s.owner,cwd);
+    if(title)emit(s.owner,title);
+}
+static void flushLatest(NSString *identifier) {if(identifier.length)sendLatest(surfaces[identifier]);}
+// 標題與目錄只有最新值有意義：每個終端機每 50ms 最多送一次，最後一個一定會送。
+// 程式全速改標題時若逐一送，WebView 消化不完，會吃掉數 GB 記憶體並讓整個 App 停止回應。
+static void emitLatest(HGSurface *s,NSDictionary *event) {
+    const NSTimeInterval interval=0.05;
+    if([event[@"type"] isEqual:@"title"])s.pendingTitle=event;else s.pendingCwd=event;
+    // 引擎忙著處理大量訊息時 main queue 的計時器輪不到執行，所以這裡也要看時間。
+    NSTimeInterval wait=s.lastLatest+interval-NSProcessInfo.processInfo.systemUptime;
+    if(wait<=0){sendLatest(s);return;}
+    if(s.latestScheduled)return;
+    s.latestScheduled=YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(wait*NSEC_PER_SEC)),dispatch_get_main_queue(),^{s.latestScheduled=NO;if(!s.closing)sendLatest(s);});
+}
+static bool performAction(ghostty_app_t app,ghostty_target_s target,ghostty_action_s action) {
     HGSurface *surface=target.tag==GHOSTTY_TARGET_SURFACE?(__bridge HGSurface *)ghostty_surface_userdata(target.target.surface):focused(lastWindow);
     NSString *owner=surface.owner ?: lastWindow;NSString *identifier=surface.identifier ?: @"";NSWindow *window=windows[owner];
     NSDictionary *event=nil;
@@ -1023,7 +1057,11 @@ static bool nativeAction(ghostty_app_t app,ghostty_target_s target,ghostty_actio
         case GHOSTTY_ACTION_MOUSE_OVER_LINK:surface.hoverLink=action.action.mouse_over_link.len?[[NSString alloc] initWithBytes:action.action.mouse_over_link.url length:action.action.mouse_over_link.len encoding:NSUTF8StringEncoding]:nil;return true;
         case GHOSTTY_ACTION_RENDER:if(surface.surface)ghostty_surface_draw(surface.surface);return true;
         case GHOSTTY_ACTION_SCROLLBAR:return true;
-        case GHOSTTY_ACTION_RING_BELL:NSBeep();emit(owner,@{@"type":@"bell",@"id":identifier});return true;
+        case GHOSTTY_ACTION_RING_BELL:{
+            NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+            if(surface){if(now-surface.lastBell<0.2)return true;surface.lastBell=now;} // 連續響鈴只需要一聲與一個提示
+            NSBeep();emit(owner,@{@"type":@"bell",@"id":identifier});return true;
+        }
         case GHOSTTY_ACTION_OPEN_URL:{
             NSString *url=[[NSString alloc] initWithBytes:action.action.open_url.url length:action.action.open_url.len encoding:NSUTF8StringEncoding];
             // ⌘點擊：檔案開 HiGhostty 預覽、資料夾在 Finder 顯示，其餘（網址）照舊交給系統。
@@ -1053,7 +1091,13 @@ static bool nativeAction(ghostty_app_t app,ghostty_target_s target,ghostty_actio
         case GHOSTTY_ACTION_REDO:event=@{@"type":@"redo"};break;
         default:emit(owner,@{@"type":@"warning",@"message":[NSString stringWithFormat:@"此原生宿主尚未實作 Ghostty action %d",action.tag]});return false;
     }
-    if(event)emit(owner,event);return true;
+    if(event&&surface&&(action.tag==GHOSTTY_ACTION_SET_TITLE||action.tag==GHOSTTY_ACTION_PWD))emitLatest(surface,event);
+    else if(event)emit(owner,event);
+    return true;
+}
+// 一次 tick 可能連續處理大量動作才返回，每個動作各自釋放暫存物件。
+static bool nativeAction(ghostty_app_t app,ghostty_target_s target,ghostty_action_s action) {
+    @autoreleasepool {return performAction(app,target,action);}
 }
 
 static NSDictionary *initialize(NSWindow *window,NSString *label,NSString *resources) {
