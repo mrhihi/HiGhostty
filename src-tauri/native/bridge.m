@@ -1423,6 +1423,13 @@ char *hg_command(void *windowPointer,const char *labelString,const char *resourc
         NSDictionary *req=[NSJSONSerialization JSONObjectWithData:[str(request) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];NSString *op=req[@"op"];
         NSDictionary *result=@{};
         if([op isEqualToString:@"init"])result=initialize(window,label,str(resources));
+        // 前端在 init 之前就要決定語系，這兩個不需要引擎，必須排在引擎檢查之前。
+        else if([op isEqualToString:@"set-strings"]){
+            NSDictionary *strings=req[@"strings"];
+            if([strings isKindOfClass:NSDictionary.class]){NSMutableDictionary *clean=[NSMutableDictionary dictionary];[strings enumerateKeysAndObjectsUsingBlock:^(id k,id v,BOOL *stop){if([k isKindOfClass:NSString.class]&&[v isKindOfClass:NSString.class])clean[k]=[v copy];}];uiStrings=[clean copy];}
+            result=@{@"ok":@YES};
+        }
+        else if([op isEqualToString:@"preferred-languages"])result=@{@"languages":NSLocale.preferredLanguages ?: @[]};
         else if(!engine)result=@{@"error":@"原生 Ghostty 尚未初始化"};
         else if([op isEqualToString:@"pick-directory"]){
             NSOpenPanel *panel=[NSOpenPanel openPanel];panel.canChooseDirectories=YES;panel.canChooseFiles=NO;panel.allowsMultipleSelection=NO;panel.canCreateDirectories=YES;panel.prompt=L(@"native.chooseDirectory",@"Choose");panel.directoryURL=[NSURL fileURLWithPath:req[@"path"]];
@@ -1431,12 +1438,6 @@ char *hg_command(void *windowPointer,const char *labelString,const char *resourc
             NSModalResponse response=[panel runModal];
             result=@{@"path":response==NSModalResponseOK?panel.URL.path:(id)NSNull.null};
         }
-        else if([op isEqualToString:@"set-strings"]){
-            NSDictionary *strings=req[@"strings"];
-            if([strings isKindOfClass:NSDictionary.class]){NSMutableDictionary *clean=[NSMutableDictionary dictionary];[strings enumerateKeysAndObjectsUsingBlock:^(id k,id v,BOOL *stop){if([k isKindOfClass:NSString.class]&&[v isKindOfClass:NSString.class])clean[k]=[v copy];}];uiStrings=[clean copy];}
-            result=@{@"ok":@YES};
-        }
-        else if([op isEqualToString:@"preferred-languages"])result=@{@"languages":NSLocale.preferredLanguages ?: @[]};
         else if([op isEqualToString:@"pick-file"]||[op isEqualToString:@"save-file"]){
             BOOL saving=[op isEqualToString:@"save-file"];NSSavePanel *panel=saving?[NSSavePanel savePanel]:[NSOpenPanel openPanel];
             if(![req[@"any"] boolValue]){UTType *json=[UTType typeWithFilenameExtension:@"json"];if(json)panel.allowedContentTypes=@[json];}
