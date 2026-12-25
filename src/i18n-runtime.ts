@@ -49,17 +49,19 @@ export function applyI18n(root: ParentNode = document) {
   }
 }
 
+// 原生字串（native.*）。原生引擎 init 之前會被拒絕，所以主視窗 init 完成後要再送一次。
+export async function pushNativeStrings() {
+  const strings: Record<string, string> = {};
+  for (const [k, v] of Object.entries({ ...enMessages(), ...effectiveMessages(resolved) })) if (k.startsWith("native.")) strings[k] = v;
+  await invoke("native", { request: { op: "set-strings", strings } });
+}
+
 async function recompute() {
   resolved = resolveLocale(setting, await systemLanguages(), availableLocales().map((l) => l.code));
-  const base = enMessages();
-  setActive(effectiveMessages(resolved), base, resolved);
+  setActive(effectiveMessages(resolved), enMessages(), resolved);
   document.documentElement.lang = resolved;
   applyI18n(document);
-  if (pushNative) {
-    const strings: Record<string, string> = {};
-    for (const [k, v] of Object.entries({ ...base, ...effectiveMessages(resolved) })) if (k.startsWith("native.")) strings[k] = v;
-    invoke("native", { request: { op: "set-strings", strings } }).catch(() => {});
-  }
+  if (pushNative) pushNativeStrings().catch(() => {});
   listeners.forEach((cb) => cb());
 }
 

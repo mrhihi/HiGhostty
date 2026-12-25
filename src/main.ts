@@ -5,7 +5,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { popupMenu as showMenu } from "./context-menu";
 import { parseStartupArgs, findFavoriteByQuery, tabArgument } from "./startup";
 import { t } from "./i18n";
-import { initI18n, onLocaleChange } from "./i18n-runtime";
+import { initI18n, onLocaleChange, pushNativeStrings } from "./i18n-runtime";
 import { createLanguageSection, renderLocaleEditor } from "./language-settings";
 import { createLaunchToolsSection, launchEntries, launchTools, loadLaunchTools } from "./launch-settings";
 import {
@@ -3234,6 +3234,7 @@ async function start() {
   });
   await listen<ControlRequest>("control-request", ({ payload }) => { handleControl(payload).catch(notify); });
   applyConfig(await native<NativeConfig>({ op: "init" }));
+  await pushNativeStrings().catch(notify);
   initialized = true;
   keepTerminalFocus($("tabs"));
   keepTerminalFocus($("subtabs"));
