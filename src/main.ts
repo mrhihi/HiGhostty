@@ -19,6 +19,7 @@ import {
   type Divider,
   resizeSplit,
   neighbor,
+  orderGroupedItems,
   orderTabsByFavorites,
   displayName,
   unlinkedTitle,
@@ -48,7 +49,7 @@ import { initTodoDrop } from "./todo-drop";
 import { initUsageBar } from "./usage-bar";
 import { enableRowDrag } from "./row-drag";
 import { aiToolIcons, icons } from "./icons";
-import { AI_TOOLS, composeLaunch, joinCommand, parseLaunch, resolveIcon, splitCommand, supportsCopyOnSelect, type Launch } from "./launch";
+import { AI_TOOLS, composeLaunch, joinCommand, parseLaunch, resolveIcon, runningTool, splitCommand, supportsCopyOnSelect, type Launch, type RunningTool } from "./launch";
 import { closeAll, onGroupRemoved, openPanel, popDetail, pushDetail, replaceDetail, togglePanel, type Detail, type DrawerState, type Panel } from "./drawer";
 import { agentState, ANSWER_LOCK_MS, attachScreen, badgeText, clear, clearSource, busyStep, emptyAttention, idleStep, menuAnswerable, menuKeys, promptIdentity, promptKey, prune, raise, recognizePrompt, sameMenu, snapshot, sorted, titleSpinnerStopped, unreadCount, type AgentState, type AlertSource, type AttentionState, type BusyTrack, type IdleTrack } from "./attention";
 import { buildRules, formatRuleError, type CompiledRules, type Prompt } from "./prompt-rules";
@@ -57,6 +58,7 @@ import { formatEnv, normalizeEnv, parseEnv, sameEnv, type Env } from "./tab-env"
 import { newSessionName, restorable, tmuxCommand, validSession, withProgramDir, withProgramPath } from "./tmux";
 import { absentReply, agentCommand, agentInShell, alertInput, authorize, claimFor, favoriteInput, favoriteListResult, favoriteTargetProblem, sameFavorite, commandLine, confirmedState, keysProblem, promptProblem, PROMPT_STALL_MS, shellPromptReady, startReady, commandProblem, errReply, findMatch, isShellName, usage, validKey, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, snippetInput, statusText, tailLines, waitLimit, waitSatisfied, WAIT_STATES, type Claim, type ControlMode, type Parsed, type Reply } from "./control";
 import { initTooltips, tooltipPointerLeft } from "./tooltip";
+import { arrangeRows, rowFor, type SidebarRow, type WorktreeList } from "./worktrees";
 import { groupState, subTabLabel, type GroupState } from "./subtabs";
 import { renderSubtabBar } from "./subtab-bar";
 import { cycleTab, entryMember, floatTarget, nextMainTab } from "./float";
@@ -64,7 +66,7 @@ import { initFloatPane } from "./float-pane";
 import "./style.css";
 
 type MenuEntry = { text: string; action: () => unknown } | { item: "Separator" };
-type SavedTab = { paths: string[]; tree: Node; focused: number; title?: string; groupId?: string; command?: string; commandInShell?: boolean; env?: Env; tmux?: boolean; tmuxHideStatus?: boolean; tmuxSessions?: (string | undefined)[]; favoriteId?: string; parent?: number; files?: SavedFiles; preview?: string };
+type SavedTab = { paths: string[]; tree: Node; focused: number; title?: string; groupId?: string; command?: string; commandInShell?: boolean; env?: Env; tmux?: boolean; tmuxHideStatus?: boolean; tmuxSessions?: (string | undefined)[]; favoriteId?: string; worktree?: string; parent?: number; files?: SavedFiles; preview?: string };
 // Groups organize favorites; an open tab shows the group of the favorite it came from.
 type WorkspaceFavorite = TabFavoriteItem<SavedTab>;
 type FavoritesDocument = { revision: number; items: StoredFavorite<SavedTab>[] };
@@ -87,6 +89,8 @@ type Tab = {
   tmux?: boolean;
   tmuxHideStatus?: boolean;
   favoriteId?: string;
+  // Root of the git worktree whose sidebar row this root tab was opened from; the favorite wins when both are set.
+  worktree?: string;
   parentId?: string;
   files?: FilesState;
   // Preview pane beside the terminals; memory only, never saved.
@@ -427,24 +431,27 @@ function rootOf(tab: Tab) {
 function childrenOf(tab: Tab) {
   return tabs.filter((item) => item.parentId === tab.id);
 }
-function favoriteFor(tab: Tab) {
-  tab = rootOf(tab);
-  return tab.favoriteId ? favorites.find((item) => item.id === tab.favoriteId) : undefined;
-}
 // The favorite this very tab was opened from (sub-tabs have none).
 function favoriteOf(tab: Tab) {
   return tab.favoriteId ? favorites.find((item) => item.id === tab.favoriteId) : undefined;
 }
 function tabName(tab: Tab) {
-  return displayName(favoriteOf(tab)?.name, tab.title, name(surfaces.get(tab.focused)?.cwd || "/"));
+  return displayName(favoriteOf(tab)?.name, tab.title, name(tab.worktree || surfaces.get(tab.focused)?.cwd || "/"));
 }
+// Favorites and the worktrees listed under them, in screen order (worktrees.ts).
+function sidebarRows(): SidebarRow[] {
+  return arrangeRows(orderGroupedItems(favorites, folders.map((folder) => folder.id)), worktreeLists);
+}
+// The group a tab is shown in: a worktree's row sits in its main favorite's group.
 function tabFolder(tab: Tab) {
-  const id = favoriteFor(tab)?.groupId;
+  const id = rowFor(sidebarRows(), rootOf(tab))?.groupId;
   return id ? folders.find((folder) => folder.id === id) : undefined;
 }
-// Screen order: ungrouped tabs first, then tabs grouped by their favorite's group.
+// Screen order: tabs without a row first, then by sidebar row (ungrouped rows, then each group's).
 function orderedTabs(): Tab[] {
-  const roots = orderTabsByFavorites(tabs.filter((tab) => rootOf(tab) === tab), favorites, folders.map((folder) => folder.id));
+  const rows = sidebarRows();
+  const placed = tabs.filter((tab) => rootOf(tab) === tab).map((tab) => ({ id: tab.id, favoriteId: rowFor(rows, tab)?.id, tab }));
+  const roots = orderTabsByFavorites(placed, rows, folders.map((folder) => folder.id)).map((item) => item.tab);
   return orderWithChildren([...roots, ...tabs.filter((tab) => rootOf(tab) !== tab)]);
 }
 // Sidebar rows (⌘1～⌘9, the narrow strip): root tabs only; child tabs live in the sub-tab bar.
@@ -968,14 +975,20 @@ function confirmTwice(button: HTMLButtonElement) { if (confirmTimers.has(button)
 // Returns true when the stored list used the old format and was converted.
 function applyFavoritesDocument(document: FavoritesDocument) {
   const result = migrateFavorites(document.items, () => crypto.randomUUID());
-  const previous = favorites;
+  const previous = favorites, previousRows = sidebarRows();
   folders = result.folders;
   favorites = result.favorites;
   favoritesRevision = document.revision;
   const ids = new Set(favorites.map((item) => item.id));
   for (const tab of tabs) {
     if (!tab.favoriteId) continue;
-    if (!ids.has(tab.favoriteId)) { tab.title = unlinkedTitle(previous.find((item) => item.id === tab.favoriteId)?.name, tab.title); delete tab.favoriteId; continue; }
+    if (!ids.has(tab.favoriteId)) {
+      // A worktree's favorite is gone but its row stays under the main favorite: the open tab keeps that row.
+      if (!tab.parentId) tab.worktree = rowFor(previousRows, { favoriteId: tab.favoriteId })?.worktree ?? tab.worktree;
+      tab.title = unlinkedTitle(previous.find((item) => item.id === tab.favoriteId)?.name, tab.title);
+      delete tab.favoriteId;
+      continue;
+    }
     // Tmux status bar is the one launch option that applies to a running terminal.
     const before = previous.find((item) => item.id === tab.favoriteId)?.tab.tmuxHideStatus, now = favorites.find((item) => item.id === tab.favoriteId)?.tab.tmuxHideStatus;
     if (tab.tmux && !!before !== !!now) {
@@ -1026,7 +1039,7 @@ function flushFilesState() {
 }
 function savedTab(tab: Tab, sessions = false): SavedTab {
   const ids = leaves(tab.tree);
-  return { tmux: tab.tmux, tmuxHideStatus: tab.tmuxHideStatus, tmuxSessions: sessions && tab.tmux ? ids.map((id) => surfaces.get(id)?.tmuxSession) : undefined, paths: ids.map((id) => surfaces.get(id)?.cwd || ""), tree: savedTree(tab.tree, ids), focused: Math.max(0, ids.indexOf(tab.focused)), title: tab.favoriteId && !tab.parentId ? undefined : tab.title, command: tab.command, commandInShell: tab.commandInShell, env: tab.env, favoriteId: tab.favoriteId, files: saveFiles(tab.files) };
+  return { tmux: tab.tmux, tmuxHideStatus: tab.tmuxHideStatus, tmuxSessions: sessions && tab.tmux ? ids.map((id) => surfaces.get(id)?.tmuxSession) : undefined, paths: ids.map((id) => surfaces.get(id)?.cwd || ""), tree: savedTree(tab.tree, ids), focused: Math.max(0, ids.indexOf(tab.focused)), title: tab.favoriteId && !tab.parentId ? undefined : tab.title, command: tab.command, commandInShell: tab.commandInShell, env: tab.env, favoriteId: tab.favoriteId, worktree: sessions ? tab.worktree : undefined, files: saveFiles(tab.files) };
 }
 // ── Attention: bell / notification / agent waiting ──────────────────────────
 let attention: AttentionState = emptyAttention;
@@ -1155,7 +1168,7 @@ function renderTabStrip() {
     btn.classList.toggle("busy", state.busy);
     const folder = tabFolder(tab);
     if (folder) btn.style.setProperty("--group-color", folder.color);
-    const aiTool = parseLaunch(tab.command)?.tool, aiIcon = aiTool && resolveIcon(aiTool.id, launchTools().icons);
+    const aiTool = toolOf(membersOf(tab)), aiIcon = aiTool && resolveIcon(aiTool.id, launchTools().icons);
     if (aiIcon?.mark && aiToolIcons[aiIcon.mark]) {
       btn.innerHTML = aiToolIcons[aiIcon.mark];
       const num = document.createElement("span"); num.className = "strip-key"; num.textContent = key; btn.append(num);
@@ -1279,6 +1292,27 @@ function updateBusy(next: Set<string>) {
   busy = next;
   renderTabs();
 }
+// The AI tool in the foreground of each terminal, watched ones included; it decides the tab icons.
+let runningTools = new Map<string, RunningTool>();
+let toolsPolling = false;
+async function pollRunningTools() {
+  if (toolsPolling) return;
+  toolsPolling = true;
+  try {
+    const live = [...surfaces.values()].filter((surface) => !surface.exited);
+    const pids: Record<string, number> = live.some((surface) => surface.tmuxSession) ? await invoke<Record<string, number>>("tmux_pane_pids").catch(() => ({})) : {};
+    const panes = Object.fromEntries(live.flatMap(({ id, tmuxSession }) => tmuxSession ? [[id, pids[tmuxSession] ?? 0]] : []));
+    const { programs = {} } = live.length ? await native<{ programs?: Record<string, string[][]> }>({ op: "foreground", ids: live.map((surface) => surface.id), panes }) : {};
+    const next = new Map(Object.entries(programs).flatMap(([id, program]) => { const tool = runningTool(program); return tool ? [[id, tool] as const] : []; }));
+    if (next.size === runningTools.size && [...next].every(([id, tool]) => runningTools.get(id) === tool)) return;
+    runningTools = next;
+    renderTabs();
+  } finally { toolsPolling = false; }
+}
+// The focused pane counts first, then the tab's other panes, then the group's other members.
+function toolOf(members: Tab[]): RunningTool | undefined {
+  return members.flatMap((tab) => [tab.focused, ...leaves(tab.tree)]).map((id) => runningTools.get(id)).find(Boolean);
+}
 async function scanAttention() {
   clearViewed();
   const ids = [...surfaces.values()].filter((surface) => !surface.exited && !viewing(surface.id)).map((surface) => surface.id);
@@ -1323,6 +1357,7 @@ function keepTerminalFocus(list: HTMLElement) {
 }
 function renderTabs() {
   scheduleSessionSave();
+  if (worktreesUnasked()) void pollWorktrees();
   // Every path that changes the active tab ends here, so this is where the group remembers it.
   if (active) {
     lastViewed.set(rootOf(active).id, active.id);
@@ -1333,27 +1368,28 @@ function renderTabs() {
   const list = $("tabs");
   list.replaceChildren();
   const caption = (text: string) => { const el = document.createElement("div"); el.className = "caption"; el.textContent = text; return el; };
-  const loose = arranged.filter((tab) => !tabFolder(tab));
   const ungrouped = document.createElement("section"); ungrouped.className = "tab-block";
   ungrouped.append(caption(t("app.ungrouped")));
   // ⌘1～⌘9 follow on-screen order; show the hint on the first nine rows.
   const hotkey = (tab: Tab) => { const index = arranged.indexOf(tab); return index >= 0 && index < 9 ? index + 1 : undefined; };
-  const looseRoots = loose.filter((item) => !item.parentId);
-  const looseFavorites = favorites.filter((item) => !folders.some((folder) => folder.id === item.groupId));
-  for (const tab of looseRoots.filter((item) => !looseFavorites.some((favorite) => favorite.id === item.favoriteId))) appendTabRow(ungrouped, tab, undefined, hotkey(tab));
-  // Ungrouped favorites follow favorite order, like grouped ones: opening a terminal never moves a row.
-  for (const favorite of looseFavorites) {
-    const instances = looseRoots.filter((tab) => tab.favoriteId === favorite.id);
-    for (const tab of instances) appendTabRow(ungrouped, tab, undefined, hotkey(tab));
-    if (!instances.length) appendWorkspaceFavoriteRow(ungrouped, favorite);
-  }
-  if (!loose.length && !looseFavorites.length) ungrouped.append(help(t("app.noUngroupedTabs")));
+  const rows = sidebarRows(), rowIds = new Map(arranged.map((tab) => [tab, rowFor(rows, tab)?.id]));
+  // Row order is the only order: opening a terminal changes a row's look, never its place.
+  const appendRow = (parent: HTMLElement, row: SidebarRow, folder?: FavoriteFolder) => {
+    const nested = !!row.parentFavoriteId, favorite = favorites.find((item) => item.id === row.favoriteId);
+    const instances = arranged.filter((tab) => rowIds.get(tab) === row.id);
+    for (const tab of instances) appendTabRow(parent, tab, folder, hotkey(tab), nested);
+    // A worktree saved as a favorite while its terminal was open: that tab is not an instance of the favorite.
+    if (favorite) { if (!instances.some((tab) => tab.favoriteId === favorite.id)) appendWorkspaceFavoriteRow(parent, favorite, folder, nested); }
+    else if (!instances.length) appendWorktreeRow(parent, row, folder);
+  };
+  for (const tab of arranged) if (!rowIds.get(tab)) appendTabRow(ungrouped, tab, undefined, hotkey(tab));
+  for (const row of rows) if (!folders.some((folder) => folder.id === row.groupId)) appendRow(ungrouped, row);
+  if (ungrouped.childElementCount === 1) ungrouped.append(help(t("app.noUngroupedTabs")));
   list.append(ungrouped);
   if (folders.length) {
     list.append(Object.assign(document.createElement("div"), { className: "section-divider" }));
     for (const folder of folders) {
-      const items = folderFavorites(folder.id);
-      const openTabs = arranged.filter((tab) => tabFolder(tab)?.id === folder.id);
+      const items = rows.filter((row) => row.groupId === folder.id);
       const block = document.createElement("section"); block.className = "tab-block grouped"; block.style.setProperty("--group-color", folder.color);
       block.dataset.groupId = folder.id;
       // Parent row: the group; its tabs sit indented underneath and can be collapsed.
@@ -1369,16 +1405,12 @@ function renderTabs() {
       const dot = document.createElement("span"); dot.className = "group-dot";
       const label = document.createElement("span"); label.className = "group-heading-name"; label.textContent = folder.name;
       const count = document.createElement("span"); count.className = "badge"; count.textContent = String(items.length);
-      const activeMark = document.createElement("span"); activeMark.className = "active-mark"; activeMark.title = t("app.currentTabInGroup"); activeMark.hidden = !collapsed || !active || !openTabs.includes(rootOf(active));
+      const activeMark = document.createElement("span"); activeMark.className = "active-mark"; activeMark.title = t("app.currentTabInGroup"); activeMark.hidden = !collapsed || !active || !items.some((row) => row.id === rowIds.get(rootOf(active!)));
       heading.append(chevron, dot, label, count, activeMark);
       const children = document.createElement("div"); children.className = "group-children"; children.hidden = collapsed;
-      // Favorite order is the only order: opening a terminal changes a row's look, never its place.
-      for (const favorite of items) {
-        const instances = openTabs.filter((tab) => !tab.parentId && tab.favoriteId === favorite.id);
-        for (const tab of instances) appendTabRow(children, tab, folder, hotkey(tab));
-        if (!instances.length) appendWorkspaceFavoriteRow(children, favorite, folder);
-      }
-      if (!items.length) children.append(help(t("app.noFavoritesInCategory")));
+      for (const row of items) appendRow(children, row, folder);
+      // Favorites shown under a main work tree in another block still belong to this group.
+      if (!items.length && !folderFavorites(folder.id).length) children.append(help(t("app.noFavoritesInCategory")));
       block.append(heading, children);
       list.append(block);
     }
@@ -1450,12 +1482,11 @@ function appendIndicators(row: HTMLElement, tab: Tab, members: Tab[], label: HTM
   if (state.busy) row.classList.add("busy");
   const dot = document.createElement("span"); dot.className = "status-dot"; dot.classList.toggle("exited", state.exited);
   dot.title = state.exited ? t("app.terminalExited") : t("app.terminalOpen");
-  // A tab launched with an AI tool shows that tool's icon in place of the status dot (settings can change or hide it).
-  const aiTool = parseLaunch(tab.command)?.tool, aiIcon = aiTool && resolveIcon(aiTool.id, launchTools().icons);
+  // While an AI tool runs in the terminal, its icon takes the place of the status dot (settings can change or hide it).
+  const aiTool = toolOf(members), aiIcon = aiTool && resolveIcon(aiTool.id, launchTools().icons);
   if (aiTool && (aiIcon?.mark || aiIcon?.text)) {
     const mark = document.createElement("span"); mark.className = "ai-mark"; mark.title = `${aiTool.label} · ${dot.title}`;
     if (aiIcon.mark && aiToolIcons[aiIcon.mark]) mark.innerHTML = aiToolIcons[aiIcon.mark]; else mark.textContent = aiIcon.text ?? "";
-    mark.classList.toggle("exited", state.exited);
     row.append(mark);
   } else row.append(dot);
   row.append(label);
@@ -1494,13 +1525,14 @@ function openRow(root: Tab, event: MouseEvent) {
   return event.altKey ? toggleFloat(floatTarget(membersOf(root), lastViewed.get(root.id), floating)) : activate(groupEntry(root));
 }
 // A sidebar row stands for a root tab and its whole group (see renderSubtabs for the members).
-function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, hotkey?: number) {
+// `nested`: a worktree under its main favorite, whose place follows `git worktree list`, so it cannot be dragged.
+function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, hotkey?: number, nested = false) {
   const surface = surfaces.get(tab.focused), members = membersOf(tab);
   const top = detail();
   const editingThis = top?.kind === "edit-tab" && top.tabId === tab.id;
   const row = document.createElement("div"); row.className = "row tab-row" + ((active && rootOf(active) === tab) || editingThis ? " selected" : ""); row.dataset.tabId = tab.id;
   if (folder) row.style.setProperty("--group-color", folder.color);
-  wireTabDrag(row, tab);
+  if (!nested) wireTabDrag(row, tab);
   const label = button(tabName(tab), (event) => openRow(tab, event), surface?.cwd); label.className = "row-label"; label.ondblclick = () => inlineRename(tab, label);
   appendIndicators(row, tab, members, label);
   if (members.length > 1) { const count = document.createElement("span"); count.className = "badge"; count.textContent = String(members.length); count.title = t("app.groupTabs", { n: members.length }); row.append(count); }
@@ -1519,6 +1551,7 @@ function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, ho
   // status text, dot or empty space land here. Real controls handle themselves.
   row.onclick = (event) => { if (event.target instanceof Element && event.target.closest("button, input, kbd")) return; openRow(tab, event).catch(notify); };
   row.append(slot); parent.append(row);
+  if (nested) nestRow(row, label, surface?.cwd);
 }
 // The active group's members as a row of tabs above/below the terminals (subtab-bar.ts); hidden for a lone tab.
 function renderSubtabs() {
@@ -1601,27 +1634,28 @@ function favoriteLaunchOptions(item: WorkspaceFavorite) {
   const existing = existingFavoriteTab(item);
   return { parentId: existing ? rootOf(existing).id : undefined, favoriteId: item.id, commandInShell: item.tab.commandInShell, env: item.tab.env, tmux: !!item.tab.tmux, tmuxHideStatus: !!item.tab.tmuxHideStatus };
 }
+type LaunchOptions = { parentId?: string; favoriteId?: string; worktree?: string; commandInShell?: boolean; env?: Env; tmux?: boolean; tmuxHideStatus?: boolean };
 // Presets launch like the source tab: its "load shell" and tmux settings carry over (a tab through
 // `parentId`, a favorite through the options); only the command differs.
-function launchMenuItems(path: string, options: { parentId?: string; favoriteId?: string; commandInShell?: boolean; env?: Env; tmux?: boolean; tmuxHideStatus?: boolean } = {}): MenuEntry[] {
+function launchMenuItems(path: string, options: LaunchOptions = {}): MenuEntry[] {
   const { presets, openers } = launchEntries(path, { isDir: true, run: (command) => launchIn(path, command, options) });
   const items: MenuEntry[] = [...presets];
   if (items.length) items.push({ item: "Separator" });
   items.push({ text: t("launch.menu.reveal"), action: () => native({ op: "files-reveal", paths: [path] }) }, ...openers);
   return items;
 }
-function launchIn(path: string, command: string, options: { parentId?: string; favoriteId?: string; commandInShell?: boolean; env?: Env; tmux?: boolean; tmuxHideStatus?: boolean } = {}) {
-  return newSurface(path, undefined, undefined, { command, commandInShell: options.commandInShell, env: options.env, parentId: options.parentId, favoriteId: options.favoriteId, tmux: options.tmux, tmuxHideStatus: options.tmuxHideStatus });
+function launchIn(path: string, command: string, options: LaunchOptions = {}) {
+  return newSurface(path, undefined, undefined, { ...options, command });
 }
 async function popupMenu(items: MenuEntry[]) {
   try {
     await showMenu({ items: items.map((item) => "item" in item ? item : { text: item.text, action: () => { Promise.resolve().then(item.action).catch(notify); } }) });
   } catch (error) { notify(error); }
 }
-function appendWorkspaceFavoriteRow(parent: HTMLElement, item: WorkspaceFavorite, folder?: FavoriteFolder) {
+function appendWorkspaceFavoriteRow(parent: HTMLElement, item: WorkspaceFavorite, folder?: FavoriteFolder, nested = false) {
   const row = document.createElement("div"); row.className = "row favorite-workspace-row"; row.dataset.favoriteId = item.id;
   if (folder) row.style.setProperty("--group-color", folder.color);
-  wireRowDrag(row, "fav", item.id);
+  if (!nested) wireRowDrag(row, "fav", item.id);
   const state = document.createElement("span"); state.className = "status-dot inactive"; state.title = t("app.terminalNotOpen");
   const label = button(item.name, () => openFavorite(item), `${item.name}\n${item.tab.paths[0] || ""}`); label.className = "row-label";
   const edit = button("", () => editFavorite(item), t("app.editFavorite")); edit.className = "icon-btn row-action"; edit.innerHTML = icons.pencil;
@@ -1631,6 +1665,53 @@ function appendWorkspaceFavoriteRow(parent: HTMLElement, item: WorkspaceFavorite
   const favGit = favEntry?.info, favWt = favEntry?.worktree;
   if (favGit) row.append(tabGitBadge(favGit, favWt));
   row.append(edit); parent.append(row);
+  if (nested) nestRow(row, label, item.tab.paths[0]);
+}
+// Finishes a worktree's row. Its branch gets a line of its own (style.css), and one instant tooltip for the
+// whole row replaces the label's and the badge's; it opens beside the row so the rows below stay readable.
+function nestRow(row: HTMLElement, label: HTMLElement, path = "", branch = "") {
+  row.classList.add("nested-row");
+  const badge = row.querySelector<HTMLElement>(".tab-git"), git = badge?.getAttribute("aria-label")?.split("\n") ?? [branch];
+  row.dataset.tip = [label.textContent, ...git, git.some((line) => line.endsWith(path)) ? "" : path].filter(Boolean).join("\n");
+  row.dataset.tipSide = "right";
+  label.removeAttribute("title");
+  if (badge) delete badge.dataset.tip;
+}
+// A worktree with no terminal open and no favorite of its own; it opens with the main favorite's launch settings.
+function appendWorktreeRow(parent: HTMLElement, { worktree, branch, parentFavoriteId }: SidebarRow, folder?: FavoriteFolder) {
+  const path = worktree!, main = favorites.find((item) => item.id === parentFavoriteId)!;
+  const row = document.createElement("div"); row.className = "row"; row.dataset.worktree = path;
+  if (folder) row.style.setProperty("--group-color", folder.color);
+  const state = document.createElement("span"); state.className = "status-dot inactive"; state.title = t("app.terminalNotOpen");
+  const label = button(name(path), () => openWorktree(path, main), ""); label.className = "row-label";
+  row.oncontextmenu = (event) => { event.preventDefault(); if (event.ctrlKey) { openWorktree(path, main, true).catch(notify); return; } popupMenu(worktreeMenuItems(path, main)); };
+  row.append(state, label); if (main.tab.tmux) row.append(tmuxMark());
+  const entry = showTabGit ? tabGit.get(path) : undefined;
+  if (entry?.info) row.append(tabGitBadge(entry.info, entry.worktree));
+  // Empty slot: keeps the badge in line with the other rows.
+  const slot = document.createElement("span"); slot.className = "tab-slot";
+  row.append(slot); parent.append(row);
+  nestRow(row, label, path, branch);
+}
+const worktreeLaunchOptions = (path: string, { tab }: WorkspaceFavorite): LaunchOptions =>
+  ({ worktree: path, commandInShell: tab.commandInShell, env: tab.env, tmux: !!tab.tmux, tmuxHideStatus: !!tab.tmuxHideStatus });
+function worktreeMenuItems(path: string, main: WorkspaceFavorite): MenuEntry[] {
+  return [
+    { text: t("app.open"), action: () => openWorktree(path, main) },
+    { text: t("app.shellNewTab"), action: () => openWorktree(path, main, true) },
+    { text: t("app.copyPath"), action: () => navigator.clipboard.writeText(path).then(() => notify(t("app.pathCopied"))).catch(notify) },
+    { item: "Separator" },
+    ...launchMenuItems(path, worktreeLaunchOptions(path, main)),
+  ];
+}
+// The row stays clickable until the terminal is up (a tmux tab looks up paths first): a second click must not open another.
+const openingWorktrees = new Set<string>();
+async function openWorktree(path: string, main: WorkspaceFavorite, shell = false) {
+  if (openingWorktrees.has(path)) return;
+  openingWorktrees.add(path);
+  try {
+    await newSurface(path, undefined, undefined, shell ? { shell, worktree: path } : { ...worktreeLaunchOptions(path, main), command: main.tab.command });
+  } finally { openingWorktrees.delete(path); }
 }
 function tmuxMark() { const mark = document.createElement("span"); mark.className = "tmux-mark"; mark.textContent = "tmux"; mark.title = t("app.tmuxTabMark"); return mark; }
 // A linked root tab is named by its favorite; anything else (child tabs too) keeps its own title.
@@ -1712,10 +1793,13 @@ function tabGitBadge(info: GitInfo, worktree?: Worktree | null): HTMLElement {
   const g = document.createElement("span");
   g.className = "tab-git" + (isDirty(info) ? " dirty" : "");
   if (worktree) g.insertAdjacentHTML("afterbegin", icons.worktree.replace("<svg ", '<svg class="wt-icon" '));
-  g.append(tabGitText(info, t("git.detached")));
+  // The branch is its own element so a worktree's row can shorten it without losing the change count.
+  const text = tabGitText(info, t("git.detached")), branch = document.createElement("span");
+  branch.className = "tab-git-branch"; branch.textContent = info.detached ? t("git.detached") : info.branch;
+  g.append(branch, text.slice(branch.textContent.length));
   const tip = gitTip(info, { detached: t("git.detached"), noUpstream: t("git.noUpstream"), worktree: t("git.worktree"), worktreeMain: t("git.worktreeMain") }, worktree);
   if (tip) g.dataset.tip = tip;
-  g.setAttribute("aria-label", tip || tabGitText(info, t("git.detached")));
+  g.setAttribute("aria-label", tip || text);
   return g;
 }
 function tabCwd(tab: Tab): string | undefined {
@@ -1777,6 +1861,7 @@ async function pollTabGit() {
       const cwd = item.tab.paths[0];
       if (cwd && !cwds.has(cwd)) cwds.set(cwd, TAB_GIT_BACKGROUND_MS);
     }
+    for (const { worktree, favoriteId } of sidebarRows()) if (worktree && !favoriteId && !cwds.has(worktree)) cwds.set(worktree, TAB_GIT_BACKGROUND_MS);
     for (const cwd of tabGit.keys()) if (!cwds.has(cwd)) tabGit.delete(cwd);
     // A few directories at a time; one at a time made the first appearance wait for every repo.
     const queue = [...cwds];
@@ -1787,6 +1872,34 @@ async function pollTabGit() {
   } finally {
     tabGitRunning = false;
   }
+}
+
+// Work trees of each favorite's repo, keyed by the favorite's directory (null: not in a repo). They decide
+// which rows the sidebar has, so they are queried whether or not git status is shown.
+const WORKTREE_LIST_MS = 15000;
+let worktreeLists = new Map<string, WorktreeList | null>();
+let worktreeListsRunning = false;
+const worktreesUnasked = () => favorites.some(({ tab }) => tab.paths[0] && !worktreeLists.has(tab.paths[0]));
+async function pollWorktrees() {
+  if (worktreeListsRunning || closing) return;
+  worktreeListsRunning = true;
+  const paths = [...new Set(favorites.map((item) => item.tab.paths[0]).filter(Boolean))];
+  const next = new Map<string, WorktreeList | null>(paths.map((path) => [path, null]));
+  const queue = [...paths];
+  const worker = async () => {
+    for (let path = queue.shift(); path && !closing; path = queue.shift()) next.set(path, await invoke<WorktreeList | null>("git_worktrees", { path }).catch(() => null));
+  };
+  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
+  worktreeListsRunning = false;
+  if (closing) return;
+  if (JSON.stringify([...next]) !== JSON.stringify([...worktreeLists])) {
+    worktreeLists = next;
+    scheduleTabRender();
+    // The new rows' badges should not wait for the next round.
+    pollTabGit().catch(() => {});
+  }
+  // Favorites added while this ran.
+  if (worktreesUnasked()) void pollWorktrees();
 }
 
 // What each container (#terminals, the floating pane's body) shows now, in viewport coordinates.
@@ -1985,7 +2098,7 @@ function renderConfigText() {
 }
 // 頁籤實際生效的額外環境變數：已連結收藏時以收藏目前的設定為準。
 const envOf = (tab: Tab) => favoriteOf(rootOf(tab))?.tab.env ?? tab.env;
-async function newSurface(path: string, source?: string, direction?: number, options: { command?: string; commandInShell?: boolean; env?: Env; tmux?: boolean; tmuxHideStatus?: boolean; tmuxSession?: string; parentId?: string; favoriteId?: string; background?: boolean; shell?: boolean } = {}) {
+async function newSurface(path: string, source?: string, direction?: number, options: { command?: string; commandInShell?: boolean; env?: Env; tmux?: boolean; tmuxHideStatus?: boolean; tmuxSession?: string; parentId?: string; favoriteId?: string; worktree?: string; background?: boolean; shell?: boolean } = {}) {
   const parent = source && direction !== undefined ? tabFor(source) : undefined;
   const sibling = options.parentId ? tabs.find((tab) => tab.id === options.parentId) : undefined;
   // ⌘⇧T 的子頁籤沿用來源頁籤的啟動命令、tmux 設定與收藏。
@@ -2059,6 +2172,7 @@ async function newSurface(path: string, source?: string, direction?: number, opt
       commandInShell,
       env,
       favoriteId: options.favoriteId ?? sibling?.favoriteId,
+      worktree: options.worktree,
       tmux: useTmux || undefined,
       tmuxHideStatus: useTmux && hideStatus || undefined,
       parentId: options.parentId,
@@ -2147,7 +2261,7 @@ async function restoreSnapshot(value: { tabs?: SavedTab[] }) {
     for (const [position, saved] of (value.tabs || []).entries()) {
       const paths = saved.paths.filter(Boolean);
       if (!paths.length) continue;
-      await newSurface(paths[0], undefined, undefined, { command: saved.command, commandInShell: saved.commandInShell, env: normalizeEnv(saved.env), tmux: saved.tmux, tmuxHideStatus: saved.tmuxHideStatus, tmuxSession: saved.tmuxSessions?.[0], favoriteId: saved.favoriteId });
+      await newSurface(paths[0], undefined, undefined, { command: saved.command, commandInShell: saved.commandInShell, env: normalizeEnv(saved.env), tmux: saved.tmux, tmuxHideStatus: saved.tmuxHideStatus, tmuxSession: saved.tmuxSessions?.[0], favoriteId: saved.favoriteId, worktree: saved.worktree });
       const tab = active!;
       const ids = [tab.focused];
       for (const path of paths.slice(1)) {
@@ -2226,6 +2340,7 @@ async function forgetSurface(id: string) {
     const parent = tab.parentId ? tabs.find((item) => item.id === tab.parentId) : undefined;
     const heir = promoteChildren(tabs, tab.id);
     if (heir && tab.favoriteId) heir.favoriteId = tab.favoriteId;
+    if (heir) heir.worktree = tab.worktree;
     // The group lives on under its new root; a remembered member that was the closed root falls back to it.
     const viewed = lastViewed.get(tab.id);
     lastViewed.delete(tab.id);
@@ -2812,10 +2927,10 @@ async function handleEvent(event: NativeEvent) {
       break;
     case "new-tab":
       // 繼承來源 surface 的設定失敗時（例如分割中的收藏終端機），退回只用目錄開新頁籤。
-      // 焦點在收藏頁籤時，新頁籤開成它底下的純 shell 子頁籤，才會留在同一個收藏／群組。
+      // 焦點在收藏或 worktree 頁籤時，新頁籤開成它底下的純 shell 子頁籤，才會留在同一個收藏／群組。
       const cwd = s?.cwd || currentSurface()?.cwd || defaultPath();
-      const favoriteRoot = target && favoriteFor(target) ? rootOf(target) : undefined;
-      if (favoriteRoot) { await newSurface(cwd, undefined, undefined, { shell: true, parentId: favoriteRoot.id }); break; }
+      const root = target && rootOf(target);
+      if (root && (favoriteOf(root) || root.worktree)) { await newSurface(cwd, undefined, undefined, { shell: true, parentId: root.id }); break; }
       try { await newSurface(cwd, event.id || target?.focused); }
       catch (error) { console.warn("new-tab 繼承來源失敗，改用目錄開啟", error); await newSurface(cwd); }
       break;
@@ -2886,11 +3001,14 @@ async function handleEvent(event: NativeEvent) {
     }
     case "move-tab":
       if (target && !target.parentId) {
-        const folder = tabFolder(target);
+        const rows = sidebarRows(), folder = tabFolder(target);
+        // Rows under a main favorite follow `git worktree list`: they do not move, and do not count as a step below.
+        if (rowFor(rows, target)?.parentFavoriteId) break;
         if (folder && target.favoriteId) {
           // Grouped: move the favorite, since favorite order is the tab order.
-          const siblings = folderFavorites(folder.id).filter((item) => item.id !== target.favoriteId);
-          const from = folderFavorites(folder.id).findIndex((item) => item.id === target.favoriteId);
+          const inGroup = rows.filter((row) => row.groupId === folder.id && !row.parentFavoriteId);
+          const siblings = inGroup.filter((row) => row.id !== target.favoriteId);
+          const from = inGroup.findIndex((row) => row.id === target.favoriteId);
           const to = Math.max(0, Math.min(siblings.length, from + event.value!));
           await persistFavorites(moveGroupedItem(favorites, target.favoriteId, folder.id, siblings[to]?.id));
           renderTabs();
@@ -3377,7 +3495,9 @@ async function start() {
   };
   window.addEventListener("focus", () => clearViewed());
   setInterval(() => {
-    if (document.visibilityState === "visible" && !closing) scanAttention().catch(() => {});
+    if (document.visibilityState !== "visible" || closing) return;
+    scanAttention().catch(() => {});
+    pollRunningTools().catch(() => {});
   }, 1500);
   // 每個可見窗格定期重查 git，抓到外部 commit／checkout／修改；快取時間內不會真的呼叫 git。
   setInterval(() => {
@@ -3388,6 +3508,9 @@ async function start() {
   setInterval(() => {
     if (document.visibilityState === "visible" && !closing) pollTabGit().catch(() => {});
   }, 5000);
+  setInterval(() => {
+    if (document.visibilityState === "visible") void pollWorktrees();
+  }, WORKTREE_LIST_MS);
 }
 // agent 控制指令（highostty ctl）。Rust 把請求廣播給所有視窗，每個視窗各回一次並宣告 claim：
 // owner（這是我的事）、part（跨視窗列表中我這一份）、none（與我無關）；指令名稱、參數、權限與 claim 的純邏輯在 control.ts。

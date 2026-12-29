@@ -105,3 +105,19 @@ test("icons: normalize and resolve", async () => {
   assert.deepEqual(resolveIcon("claude", { claude: "agy" }), { mark: "agy" });
   assert.deepEqual(resolveIcon("claude", { claude: "🤖" }), { text: "🤖" });
 });
+
+test("the running tool is read from the foreground program", async () => {
+  const { runningTool } = await import("../src/launch.ts");
+  const id = (...words) => runningTool([words])?.id;
+  assert.equal(id("claude", "fix codex"), "claude");
+  assert.equal(id("-codex"), "codex");
+  assert.equal(id("node", "copilot"), "copilot");
+  assert.equal(id("grok"), "grok");
+  assert.equal(id("zsh", "claude"), undefined);
+  assert.equal(id("vim", "claude"), undefined);
+  assert.equal(id("node", "server.js"), undefined);
+  assert.equal(id(), undefined);
+  assert.equal(runningTool([["login", "huang"], ["-claude"]])?.id, "claude");
+  assert.equal(runningTool([["claude"], ["codex", "mcp-server"]])?.id, "claude");
+  assert.equal(runningTool([]), undefined);
+});

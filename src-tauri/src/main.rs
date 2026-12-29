@@ -543,6 +543,28 @@ fn tmux_panes() -> Result<std::collections::HashMap<String, String>, String> {
     }
     Ok(map)
 }
+/// 每個 tmux session 目前窗格的 shell pid，供原生查前景程式（頁籤圖示）。
+#[tauri::command]
+async fn tmux_pane_pids() -> Result<std::collections::HashMap<String, i32>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let Some(tmux) = find_tmux() else { return Ok(Default::default()) };
+        let out = std::process::Command::new(tmux)
+            .args(["list-panes", "-a", "-F", "#{window_active}#{pane_active}\t#{pane_pid}\t#{session_name}"])
+            .output()
+            .map_err(err)?;
+        Ok(active_pane_pids(&String::from_utf8_lossy(&out.stdout)))
+    })
+    .await
+    .map_err(err)?
+}
+fn active_pane_pids(text: &str) -> std::collections::HashMap<String, i32> {
+    text.lines()
+        .filter_map(|line| {
+            let (pid, session) = line.strip_prefix("11\t")?.split_once('\t')?;
+            Some((session.to_string(), pid.parse().ok()?))
+        })
+        .collect()
+}
 /// tmux 的絕對路徑，供前端組成不經互動式 shell 的啟動命令。
 #[tauri::command]
 fn tmux_path() -> Option<String> {
@@ -832,6 +854,7 @@ fn main() {
             window_placement,
             set_window_placement,
             tmux_panes,
+            tmux_pane_pids,
             prompt_rules_read,
             prompt_rules_open,
             resolve_path,
@@ -863,6 +886,7 @@ fn main() {
             tools::open_with_app,
             git::git_status,
             git::git_worktree,
+            git::git_worktrees,
             usage::usage_codex,
             usage::usage_claude,
             usage::usage_grok,
@@ -968,6 +992,11 @@ mod tests {
     fn favorite_writes_reject_stale_revisions() {
         assert_eq!(next_favorites_revision(4, 4).unwrap(), 5);
         assert!(next_favorites_revision(5, 4).unwrap_err().contains("其他視窗更新"));
+    }
+    #[test]
+    fn pane_pids_take_the_active_pane_of_the_active_window() {
+        let pids = super::active_pane_pids("01\t10\ta\n10\t11\ta\n11\t12\ta\n11\t20\tb\nbad\n");
+        assert_eq!(pids, [("a".to_string(), 12), ("b".to_string(), 20)].into());
     }
     #[test]
     fn old_favorites_migrate_once_into_tab_and_group_variants() {

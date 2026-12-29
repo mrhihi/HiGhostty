@@ -11,6 +11,7 @@
 - 啟動時只在主視窗（label `main`）恢復「有啟用 tmux」的頁籤，非 tmux 頁籤行為不變。
 - tmux 頁籤的關閉確認不看前景行程（只會是 tmux client）；結束 app（`all-info`）也略過 tmux 窗格（原生 `HGSurface.tmux`，`open` 時由 `tmux` 參數設定），不會跳強制退出。
 - 「隱藏 tmux 狀態列」：啟動命令固定附 `\; set-option status on|off`；儲存設定時也會用 `tmux_set_status` 立即套用。
+- 從左側 worktree 列開的頁籤，`session.json` 會多存 `worktree`，重開後才會回到主頁籤底下（見 `docs/subtabs.md`）。
 - 收藏只存 `tmux` 旗標，不存 session 名稱，開啟收藏一律新建 session。
 - 找不到 tmux 時恢復會提示並略過。
 - 啟動命令附 `-e HIGHOSTTY_*=…`（tmux 3.2 起；`control_env` 檢查版本，過舊就不加），讓 pane 裡的程式能用 `highostty ctl`，見 `docs/agent-control.md`。`-A` 接上既有 session 時 tmux 忽略 `-e`。

@@ -157,6 +157,16 @@ body:not(.term-pointer) .row:hover { background: var(--hover); }
 .group-children[hidden] { display: none; }
 .group-children .row { height: 32px; }
 .group-children .status-dot { width: 6px; height: 6px; flex-basis: 6px; }
+/* A worktree under its main favorite: indented once more, with the same faint guide. */
+.nested-row { position: relative; margin-left: 20px; }
+.nested-row::before { content: ""; position: absolute; left: -8px; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--group-color, var(--text-faint)) 35%, transparent); }
+/* A worktree's branch sits on a second line, so a long name and a long branch each get the full width. */
+.nested-row:has(> .tab-git) { height: 48px; padding-bottom: 18px; }
+/* right: row padding + the 28px end slot + gap, so it lines up with the main row's badge. */
+.nested-row > .tab-git { position: absolute; left: 24px; right: 44px; bottom: 5px; max-width: none; display: flex; align-items: center; justify-content: flex-end; line-height: 16px; }
+.group-children .nested-row > .tab-git { left: 22px; }
+.nested-row .tab-git-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-right: 4px; }
+.nested-row .wt-icon { flex: none; }
 .tab-block.grouped .favorite-workspace-row.selected { background: color-mix(in srgb, var(--group-color) 16%, transparent); }
 .group-open-all { margin-bottom: 8px; }
 .row-chevron { color: var(--text-faint); display: grid; }
@@ -414,16 +424,15 @@ pre { white-space: pre-wrap; max-height: 240px; overflow: auto; }
 .rail-btn #rail-alert { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--attention); }
 .tab-row.has-alert .status-dot, .subtab.has-alert .status-dot { background: var(--attention); border: 0; opacity: 1; animation: alert-pulse 1.4s ease-in-out infinite; }
 @keyframes busy-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-:is(.tab-row, .subtab).busy:not(.has-alert) .status-dot:not(.exited):not(.inactive), :is(.tab-row, .subtab).busy:not(.has-alert) .ai-mark:not(.exited) { animation: busy-breathe 1.2s ease-in-out infinite; }
+:is(.tab-row, .subtab).busy:not(.has-alert) .status-dot:not(.exited):not(.inactive), :is(.tab-row, .subtab).busy:not(.has-alert) .ai-mark { animation: busy-breathe 1.2s ease-in-out infinite; }
 .strip-btn.busy:not(.has-alert):not(.exited) { animation: busy-breathe 1.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { :is(.tab-row, .subtab).busy .status-dot, :is(.tab-row, .subtab).busy .ai-mark, .strip-btn.busy { animation: none; } }
 :is(.tab-row, .subtab).has-alert .row-label { font-weight: 600; }
 .tab-status { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-muted); opacity: 0.85; }
-.ai-mark { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; font-size: 12px; line-height: 1; color: var(--group-color, var(--accent)); }
+.ai-mark { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; font-size: 14px; line-height: 1; color: var(--group-color, var(--accent)); }
 /* The icon is wider than the status dot it replaces; negative side margins keep the same footprint so names stay aligned across rows. */
-.ai-mark { margin: 0 -3px; }
-.group-children .ai-mark { margin: 0 -4px; }
-.ai-mark.exited { opacity: .45; }
+.ai-mark { margin: 0 -4.5px; }
+.group-children .ai-mark { margin: 0 -5.5px; }
 :is(.tab-row, .subtab).has-alert .ai-mark { color: var(--attention); animation: alert-pulse 1.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { :is(.tab-row, .subtab).has-alert .ai-mark { animation: none; } }
 .ai-mark svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -666,8 +675,8 @@ body.files-window #files { position: static; transform: none; width: auto; heigh
 .launch-model-label { grid-column: 1 / -1; color: var(--text); font-weight: 600; }
 .tab-git { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--accent); }
 .tab-git.dirty { color: var(--danger); }
-.tab-git .wt-icon { color: var(--worktree); width: 12px; height: 12px; margin-right: 3px; vertical-align: -2px; }
-#tooltip { position: fixed; z-index: 1000; max-width: 320px; padding: 4px 8px; border-radius: var(--radius-row); background: var(--surface-2); color: var(--text); border: 1px solid var(--pressed); font-size: 12px; line-height: 1.4; white-space: pre-wrap; pointer-events: none; box-shadow: 0 4px 12px rgb(0 0 0 / .25); }
+.tab-git .wt-icon { color: var(--worktree); width: 15px; height: 15px; stroke-width: 2.2; margin-right: 3px; vertical-align: -3px; }
+#tooltip { position: fixed; z-index: 1000; max-width: 320px; padding: 4px 8px; border-radius: var(--radius-row); background: var(--surface-2); color: var(--text); border: 1px solid var(--pressed); font-size: 12px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; box-shadow: 0 4px 12px rgb(0 0 0 / .25); }
 #tooltip[hidden] { display: none; }
 .git-strip { position: absolute; left: 0; right: 0; bottom: 0; height: 20px; line-height: 20px; padding: 0 8px; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--accent); background: rgb(119 223 192 / .16); user-select: none; -webkit-user-select: none; pointer-events: none; }
 .git-strip.dirty { color: var(--danger); background: var(--danger-soft); }

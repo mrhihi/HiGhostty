@@ -1238,6 +1238,51 @@ static NSDictionary *processInfo(HGSurface *surface) {
     BOOL exited=ghostty_surface_process_exited(surface.surface);
     return @{@"cwd":surface.cwd ?: @"",@"running":names,@"pids":pids,@"exited":@(exited),@"needsConfirm":@(ghostty_surface_needs_confirm_quit(surface.surface))};
 }
+// A process as the base names of its argv[0] and first non-option argument: `node /x/bin/codex` gives
+// ["node","codex"]. Empty when it cannot be read.
+static NSArray<NSString *> *programWords(int pid) {
+    int mib[3]={CTL_KERN,KERN_PROCARGS2,pid};size_t size=0;
+    if(sysctl(mib,3,NULL,&size,NULL,0)!=0||size<=sizeof(int))return @[];
+    char *buffer=calloc(1,size+1);if(!buffer)return @[];
+    NSMutableArray *words=[NSMutableArray array];
+    if(sysctl(mib,3,buffer,&size,NULL,0)==0&&size>sizeof(int)){
+        int argc=0;memcpy(&argc,buffer,sizeof(argc));
+        // Layout: argc, executable path, NUL padding, then the arguments.
+        char *p=buffer+sizeof(int),*end=buffer+size;
+        p+=strnlen(p,end-p);while(p<end&&!*p)p++;
+        for(int index=0;index<argc&&p<end&&words.count<2;index++){
+            size_t length=strnlen(p,end-p);
+            if(index==0||p[0]!='-'){NSString *word=[[NSString alloc] initWithBytes:p length:length encoding:NSUTF8StringEncoding];[words addObject:word.lastPathComponent ?: @""];}
+            p+=length+1;
+        }
+    }
+    free(buffer);return words;
+}
+// The programs in the foreground process group of a process's terminal (what the user sees), leader first.
+// The leader alone is not enough: a command run without an interactive shell shares the group of its
+// `login` or script wrapper. kinfo_proc is readable for the root-owned `login` too, unlike proc_pidinfo.
+static NSArray<NSArray<NSString *> *> *foregroundProgram(int pid) {
+    struct kinfo_proc info={0};size_t size=sizeof(info);int query[4]={CTL_KERN,KERN_PROC,KERN_PROC_PID,pid};
+    if(pid<=0||sysctl(query,4,&info,&size,NULL,0)!=0||!size||info.kp_eproc.e_tpgid<=0)return @[];
+    int leader=info.kp_eproc.e_tpgid;pid_t members[32]={0};
+    int bytes=proc_listpids(PROC_PGRP_ONLY,(uint32_t)leader,members,sizeof(members));
+    NSMutableArray<NSNumber *> *pids=[NSMutableArray array];
+    for(int index=0;index<bytes/(int)sizeof(pid_t);index++)if(members[index]>0&&members[index]!=leader)[pids addObject:@(members[index])];
+    [pids sortUsingSelector:@selector(compare:)];[pids insertObject:@(leader) atIndex:0];
+    NSMutableArray *out=[NSMutableArray array];
+    for(NSNumber *member in pids){NSArray *words=programWords(member.intValue);if(words.count)[out addObject:words];}
+    return out;
+}
+// `panes` maps a tmux surface to its pane's shell pid; the surface itself only runs the tmux client.
+static NSDictionary *foregroundPrograms(NSArray *ids,NSDictionary *panes) {
+    NSMutableDictionary *out=[NSMutableDictionary dictionary];
+    for(NSString *identifier in ids){
+        HGSurface *s=surfaces[identifier];if(!s||!s.surface||s.closing||ghostty_surface_process_exited(s.surface))continue;
+        int pid=panes[identifier]?[panes[identifier] intValue]:highostty_surface_pid(s.surface);
+        out[identifier]=foregroundProgram(pid);
+    }
+    return @{@"programs":out};
+}
 // Visible screen text plus the agent-looking process name of each requested
 // surface, for attention detection. The process walk is cached for a few seconds.
 static NSDictionary *scanSurfaces(NSArray *ids,NSArray *agents) {
@@ -1515,6 +1560,7 @@ char *hg_command(void *windowPointer,const char *labelString,const char *resourc
         }else if([op isEqualToString:@"focus"]){HGSurface *s=surfaces[req[@"id"]];if(s&&!s.hidden&&window.firstResponder!=s)[window makeFirstResponder:s];}
         else if([op isEqualToString:@"focus-web"]){NSView *web=findWebView(window.contentView);if(web)[window makeFirstResponder:web];}
         else if([op isEqualToString:@"scan"]){result=scanSurfaces(req[@"ids"],req[@"agents"]);}
+        else if([op isEqualToString:@"foreground"]){result=foregroundPrograms(req[@"ids"],req[@"panes"]);}
         else if([op isEqualToString:@"read"]){result=readSurface(surfaces[req[@"id"]],[req[@"scrollback"] boolValue]);}
         else if([op isEqualToString:@"key"]){
             @try{result=sendNamedKey(surfaces[req[@"id"]],[req[@"key"] isKindOfClass:NSString.class]?req[@"key"]:@"");}

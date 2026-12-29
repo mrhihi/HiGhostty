@@ -113,6 +113,21 @@ export function normalizeModels(raw: unknown): Record<string, string[]> {
   }
   return models;
 }
+// Tools recognized in a running terminal: the launchable ones, plus Grok, which has a mark but no picker entry.
+const RUNNING_TOOLS = [...AI_TOOLS.map(({ id, label, program }) => ({ id, label, program })), { id: "grok", label: "Grok", program: "grok" }];
+export type RunningTool = (typeof RUNNING_TOOLS)[number];
+// `programs` are the terminal's foreground programs, group leader first, each as [argv0, first argument] with
+// base names only. The first tool wins, so one started by an agent never replaces it. A script's interpreter
+// is argv0 (`node codex`), and a login shell's exec prefixes it with "-".
+export function runningTool(programs: string[][]): RunningTool | undefined {
+  for (const [program = "", script = ""] of programs) {
+    const name = program.replace(/^-/, "");
+    const shown = /^(node|bun|deno|python[\d.]*)$/i.test(name) ? script : name;
+    const tool = RUNNING_TOOLS.find((item) => item.program === shown);
+    if (tool) return tool;
+  }
+  return undefined;
+}
 // Tab icon per tool (tool id → value): "" / missing = the tool's own mark, "none" = no icon, another
 // tool's id = that tool's mark, anything else = a short custom text such as an emoji.
 export const ICON_NONE = "none";

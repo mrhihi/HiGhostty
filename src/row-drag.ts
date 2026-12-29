@@ -10,6 +10,17 @@ const THRESHOLD = 5;
 
 const shiftTo = (unit: HTMLElement[], offset: number) => { for (const element of unit) element.style.transform = offset ? `translateY(${offset}px)` : ""; };
 
+// What moves together with a row: rows of the same item (a favorite opened more than once) and the
+// .nested-row ones right below them (worktrees under their main favorite), which have no drag kind.
+function unitOf(row: HTMLElement): HTMLElement[] {
+  const siblings = Array.from(row.parentElement!.children) as HTMLElement[];
+  const same = (el?: HTMLElement) => el?.dataset.dragKind === row.dataset.dragKind && el?.dataset.dragId === row.dataset.dragId;
+  let start = siblings.indexOf(row), end = start + 1;
+  while (same(siblings[start - 1])) start--;
+  while (same(siblings[end]) || siblings[end]?.classList.contains("nested-row")) end++;
+  return siblings.slice(start, end);
+}
+
 // Rows with the same data-drag-kind under the same parent can be reordered among themselves.
 // onDrop gets the moved row and the row it now sits in front of (undefined: at the end).
 // With crossBlock, rows of the same kind can also be dropped into another .tab-block: the
@@ -21,26 +32,26 @@ export function enableRowDrag(row: HTMLElement, onDrop: (moving: HTMLElement, be
     let started = false;
     let others: { row: HTMLElement; unit: HTMLElement[]; center: number }[] = [];
     let unit: HTMLElement[] = [];
-    let height = 0, ownCenter = 0, ownIndex = 0, target = 0;
+    let height = 0, rowTop = 0, rowBottom = 0, ownIndex = 0, target = 0;
     let origin: Element | null = null;
     let crossTo: { block: HTMLElement; before: HTMLElement | undefined } | undefined;
     const clearMarks = () => { for (const el of document.querySelectorAll(".drop-target, .drop-before, .drop-end")) el.classList.remove("drop-target", "drop-before", "drop-end"); };
     const begin = () => {
       started = true;
-      unit = [row];
-      const kind = row.dataset.dragKind, id = row.dataset.dragId;
+      unit = unitOf(row);
+      const kind = row.dataset.dragKind;
       const parent = row.parentElement;
       origin = row.closest(".tab-block");
       const all = Array.from(parent?.children ?? []).filter((el): el is HTMLElement => el instanceof HTMLElement && el.dataset.dragKind === kind);
       const span = (items: HTMLElement[]) => ({ top: items[0].getBoundingClientRect().top, bottom: items.at(-1)!.getBoundingClientRect().bottom });
       const own = span(unit);
-      ownCenter = (own.top + own.bottom) / 2;
+      const half = row.offsetHeight / 2;
+      rowTop = own.top + half; rowBottom = own.bottom - half;
       const after = unit.at(-1)!.nextElementSibling;
       height = (after ? after.getBoundingClientRect().top : own.bottom) - own.top;
-      const skip = new Set(unit);
-      others = all.filter((el) => !skip.has(el) && el.dataset.dragId !== id)
-        .map((el) => { const u = [el]; const s = span(u); return { row: el, unit: u, center: (s.top + s.bottom) / 2 }; });
-      ownIndex = others.filter((item) => item.center < ownCenter).length;
+      others = all.map((el) => ({ row: el, unit: unitOf(el) })).filter((item) => item.unit[0] === item.row && item.unit[0] !== unit[0])
+        .map((item) => { const s = span(item.unit); return { ...item, center: (s.top + s.bottom) / 2 }; });
+      ownIndex = insertPosition(others.map((item) => item.center), rowTop);
       target = ownIndex;
       for (const item of others) for (const element of item.unit) element.classList.add("row-sliding");
       for (const element of unit) element.classList.add("row-dragged");
@@ -74,7 +85,8 @@ export function enableRowDrag(row: HTMLElement, onDrop: (moving: HTMLElement, be
         others.forEach((item) => shiftTo(item.unit, 0));
         return;
       }
-      target = insertPosition(others.map((item) => item.center), ownCenter + dy);
+      // The leading row decides, so a tall unit does not have to move by half its height first.
+      target = insertPosition(others.map((item) => item.center), (dy > 0 ? rowBottom : rowTop) + dy);
       others.forEach((item, index) => shiftTo(item.unit, target > ownIndex && index >= ownIndex && index < target ? -height : target < ownIndex && index >= target && index < ownIndex ? height : 0));
     };
     const finish = (commit: boolean) => {

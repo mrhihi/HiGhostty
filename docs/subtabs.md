@@ -2,7 +2,7 @@
 
 有 `parentId` 的頁籤是「子頁籤」，一律只有一層。會產生子頁籤的操作：
 
-- 在收藏頁籤按 ⌘T（純 shell）。
+- 在收藏或 worktree 頁籤按 ⌘T（純 shell）。
 - ⌘⇧T（沿用來源的啟動命令與 tmux）。
 - 頁籤右鍵的 shell、啟動組。
 - 橫向列尾的「＋」（等同收藏頁籤的 ⌘T）。
@@ -20,6 +20,26 @@
   - 選下方時，`#workspace` 加上 `subtabs-bottom`，用 `order` 把列排到下面。
   - 只換位置時 `#terminals` 大小不變，`ResizeObserver` 不會觸發，所以切換時要明確呼叫 `scheduleLayout()`。
 - `#files`、`#empty` 與各浮層都是絕對定位，不受影響。
+
+## worktree 列
+
+收藏的主儲存庫（main work tree）底下，左側自動縮排列出同 repo 的其他 git worktree。這只是左側的顯示層級，**跟 `parentId` 無關**：每個 worktree 頁籤都是獨立的根頁籤，有自己的橫向列，關閉主目錄的頁籤不影響它。
+
+- 列與順序只放 `src/worktrees.ts`（`arrangeRows`、`rowFor`），測試在 `tests/worktrees.test.mjs`。左側列、⌘1～9、窄欄、`tabFolder()` 都由 `main.ts` 的 `sidebarRows()` 得出，不要另外算一份。
+- 已收藏的 worktree：整列移到主收藏底下（跨群組也一樣），原位置不顯示。只改顯示，收藏的 `groupId` 不變，收藏面板維持原樣。
+- 同一個 repo 有多個主收藏時只掛在一個底下：優先選目錄就是 repo 根目錄的，否則選畫面順序第一個。只收藏 worktree、bare repo、非 git 目錄都不展開。
+- 比對一律用 git 回傳的根目錄（`root`），不可直接比收藏路徑：收藏可能經過 symlink，或指向 repo 子目錄。
+- 未收藏的 worktree 列沿用主收藏的啟動命令、載入 shell、env、tmux 設定，開單一終端機。開啟的頁籤帶 `worktree`（該 worktree 的根目錄），名稱預設用目錄名。
+  - `favoriteId` 與 `worktree` 同時存在時以收藏為準。
+  - 移除 worktree 的收藏時，已開啟的根頁籤補上 `worktree`（`applyFavoritesDocument`），留在主頁籤下的同一列。
+  - `worktree` 只寫進 tmux 的 `session.json`，不寫進收藏（`savedTab` 只在 `sessions` 為 true 時帶出）。
+  - 根頁籤關閉、子頁籤升為根時一併繼承。
+  - 手動 `cd` 進 worktree 的一般頁籤不會掛過去。
+- 找不到列的 `worktree` 頁籤（worktree 已移除、主收藏已刪除、還沒查到結果）退回「未分組」，不可從清單消失。
+- 縮排列由 `nestRow` 收尾：有 git 徽章時分成兩行，第二行放分支（右緣對齊主頁籤的徽章），過長只截分支、保留變更數；整列共用一個即時提示（`data-tip`，顯示在右側），列出完整名稱、分支與路徑，名稱和徽章不再各自有提示。
+- 縮排列（`.nested-row`）不設 `data-drag-kind`，不能拖曳，`move-tab` 也不處理。拖主頁籤時由 `row-drag.ts` 的 `unitOf` 帶著一起移動，同一個收藏的多個實例列也算同一個單位。
+- 群組標題的數量是顯示在該群組的收藏＋未收藏的 worktree 數，同一列多開的頁籤不另外計。收藏都被掛走的群組顯示 0，但不顯示「沒有收藏」。
+- 查詢見 `docs/git-strip.md` 的「worktree 清單」。
 
 ## 狀態彙總
 
@@ -79,3 +99,11 @@
 - [ ] 橫向列：× 與中鍵關閉子頁籤；關閉根頁籤時第一個子頁籤升為根（列仍正確）；雙擊改名不影響收藏名稱；右鍵選單；「＋」。點擊後 ⌘T／⌘D 仍作用在終端機。
 - [ ] 收起側欄時，窄欄只列根頁籤並顯示彙總狀態。
 - [ ] 切換語言後，頁籤列與設定字串跟著改變。
+- [ ] 收藏有多個 worktree 的主儲存庫：其他 worktree 縮排列出，徽章分支正確。收藏其中一個到別的群組：移到主頁籤下、不重複，收藏資料的群組不變。
+- [ ] worktree 的目錄名與分支都很長：分成兩行，變更數看得到；滑過整列立即在右側顯示完整名稱、分支與路徑。關閉「顯示 git 狀態」時回到一行。主頁籤與一般頁籤維持一行。
+- [ ] 主頁籤沒開時點 worktree 列（連點兩下也試）：只開一個頁籤，目錄、啟動命令、env、tmux 正確，列的位置不變。右鍵選單的項目都正常。
+- [ ] 在 worktree 頁籤按 ⌘T：新頁籤在該 worktree 的橫向列。關閉根頁籤後，剩下的仍掛在原位。
+- [ ] `git worktree add`／`remove`：約 15 秒內出現／消失（關閉「顯示 git 狀態」時也一樣）；移除時還開著的頁籤退到「未分組」。
+- [ ] ⌘1～9、⌘⇧[／⌘⇧]、窄欄順序與畫面一致。拖主頁籤排序、拖到別的群組：縮排列跟著走。
+- [ ] tmux 的 worktree 頁籤重開 App 後回到主頁籤下。
+- [ ] 非 git 收藏、沒有其他 worktree 的 repo、只收藏 worktree：畫面與沒有這個功能時相同。

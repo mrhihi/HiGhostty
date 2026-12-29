@@ -23,6 +23,26 @@ pub struct Worktree {
     pub main: String,
 }
 
+// Every work tree of the repo that contains the queried directory.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeList {
+    // The work tree the directory is in, and whether the directory is its top level.
+    pub root: String,
+    pub at_root: bool,
+    pub main: String,
+    // The linked worktrees, in `git worktree list` order.
+    pub items: Vec<WorktreeItem>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeItem {
+    pub path: String,
+    // Empty when detached.
+    pub branch: String,
+}
+
 // Parses `git status --porcelain=v2 --branch -uno`. Header lines start with `#`; every other
 // non-empty line is a changed or unmerged entry.
 pub fn parse_status(text: &str) -> GitInfo {
@@ -59,20 +79,52 @@ fn linked_worktree(dir: &Path, root: &str, git_dir: &str, common_dir: &str) -> O
     Some(Worktree { root: root.to_string(), main: common.parent()?.to_string_lossy().into_owned() })
 }
 
+// Output of a read-only git command; None when it fails (for example outside a repo).
+fn git(path: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new("git").env("GIT_OPTIONAL_LOCKS", "0").arg("-C").arg(path).args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 fn worktree_of(path: &str) -> Option<Worktree> {
-    let out = Command::new("git")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .arg("-C")
-        .arg(path)
-        .args(["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = git(path, &["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"])?;
     let mut lines = text.lines();
     linked_worktree(Path::new(path), lines.next()?, lines.next()?, lines.next()?)
+}
+
+// Parses `git worktree list --porcelain -z`: attributes end with NUL, records with an empty one.
+// The first record is the main work tree. None for a bare repo, which has no main work tree;
+// prunable worktrees (their directory is gone) are left out.
+fn parse_worktrees(text: &str) -> Option<(String, Vec<WorktreeItem>)> {
+    let mut records = text.split("\0\0").filter_map(|record| {
+        let mut fields = record.split('\0');
+        Some((fields.next()?.strip_prefix("worktree ")?, fields.collect::<Vec<_>>()))
+    });
+    let (main, fields) = records.next()?;
+    if fields.contains(&"bare") {
+        return None;
+    }
+    let items = records
+        .filter(|(_, fields)| !fields.iter().any(|field| field.split(' ').next() == Some("prunable")))
+        .map(|(path, fields)| WorktreeItem {
+            path: path.to_string(),
+            branch: fields.iter().find_map(|field| field.strip_prefix("branch refs/heads/")).unwrap_or_default().to_string(),
+        })
+        .collect();
+    Some((main.to_string(), items))
+}
+
+// Paths are canonicalized so they can be compared with each other; the queried one may go through a symlink.
+fn worktrees_of(path: &str) -> Option<WorktreeList> {
+    let real = |p: &str| Some(Path::new(p).canonicalize().ok()?.to_string_lossy().into_owned());
+    let root = real(git(path, &["rev-parse", "--show-toplevel"])?.trim_end_matches('\n'))?;
+    let (main, items) = parse_worktrees(&git(path, &["worktree", "list", "--porcelain", "-z"])?)?;
+    Some(WorktreeList {
+        at_root: real(path)? == root,
+        root,
+        main: real(&main)?,
+        // A locked worktree is not reported as prunable when its directory is gone; it drops out here.
+        items: items.into_iter().filter_map(|item| Some(WorktreeItem { path: real(&item.path)?, ..item })).collect(),
+    })
 }
 
 // None when the directory is not inside a git work tree (git exits non-zero there).
@@ -104,6 +156,12 @@ pub async fn git_worktree(path: String) -> Result<Option<Worktree>, String> {
         return Ok(None);
     }
     tauri::async_runtime::spawn_blocking(move || worktree_of(&path)).await.map_err(err)
+}
+
+// None outside a work tree and for bare repos.
+#[tauri::command]
+pub async fn git_worktrees(path: String) -> Result<Option<WorktreeList>, String> {
+    tauri::async_runtime::spawn_blocking(move || worktrees_of(&path)).await.map_err(err)
 }
 
 #[cfg(test)]
@@ -152,5 +210,21 @@ mod tests {
         assert_eq!(found, Some(Worktree { root: "/x/wt".into(), main: canon(&main) }));
         assert_eq!(linked_worktree(&main, "/x/main", "missing", "missing"), None);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn lists_linked_worktrees_without_prunable_ones() {
+        let text = "worktree /x/main repo\0HEAD a\0branch refs/heads/main\0\0\
+            worktree /x/wt a\0HEAD a\0branch refs/heads/feature/a\0\0\
+            worktree /x/gone\0HEAD a\0branch refs/heads/gone\0prunable gitdir file points to non-existent location\0\0\
+            worktree /x/wtb\0HEAD a\0detached\0locked\0\0";
+        let item = |path: &str, branch: &str| WorktreeItem { path: path.into(), branch: branch.into() };
+        assert_eq!(parse_worktrees(text), Some(("/x/main repo".into(), vec![item("/x/wt a", "feature/a"), item("/x/wtb", "")])));
+    }
+
+    #[test]
+    fn bare_repo_has_no_main_work_tree() {
+        assert_eq!(parse_worktrees("worktree /x/b.git\0bare\0\0worktree /x/wt\0HEAD a\0branch refs/heads/a\0\0"), None);
+        assert_eq!(parse_worktrees(""), None);
     }
 }

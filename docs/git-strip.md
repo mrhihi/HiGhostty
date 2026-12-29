@@ -12,8 +12,17 @@
 ## linked worktree 標示
 
 - 獨立命令 `git_worktree` 跑 `git rev-parse --show-toplevel --git-dir --git-common-dir`（較慢，所以不併進 `git_status`：徽章先出現，worktree 資訊稍後補上，每個目錄 60 秒才重查一次），兩者 canonicalize 後不同即回傳 `{ root, main }`（`linked_worktree`，有 `cargo test`；`main` 是 common dir 的上層，即主工作樹）。
-- 頁籤／收藏列的 git 徽章前面多一個 `icons.worktree` 圖示（`.wt-icon`，12px，用獨立色票 `--worktree`，不跟 git 狀態顏色）；窗格資訊列不加圖示。
+- 頁籤／收藏列的 git 徽章前面多一個 `icons.worktree` 圖示（`.wt-icon`，15px、線條加粗，用獨立色票 `--worktree`，不跟 git 狀態顏色）；窗格資訊列不加圖示。
 - 徽章 tooltip 用 `src/tooltip.ts` 的 `data-tip`（無延遲，伸到終端機上方時的挖洞見 `docs/files-panel.md` 的 `tooltip` slot；`#tooltip` 是 `position:fixed`、`pointer-events:none`），不用原生 `title`；tooltip 內容是摘要＋ worktree 目錄＋主儲存庫路徑（`gitTip`）。
+
+## worktree 清單
+
+左側把 worktree 列在主收藏底下（見 `docs/subtabs.md` 的「worktree 列」），資料來自獨立命令 `git_worktrees`：
+
+- 唯讀，跑 `git rev-parse --show-toplevel` 與 `git worktree list --porcelain -z`，回傳 `{ root, atRoot, main, items: [{ path, branch }] }`。路徑都 canonicalize 過，可以直接互相比對；`atRoot` 表示查詢的目錄就是該工作目錄的根。
+- 解析函式 `parse_worktrees` 有 `cargo test`。目錄已不存在的 worktree 不列；bare repo 回傳 null。
+- `main.ts` 的 `pollWorktrees` 每 15 秒對每個收藏目錄查一次，收藏新增目錄時立即查；整輪查完、結果有變才重畫。它決定左側有哪些列，所以**不受「顯示 git 狀態」開關影響**。
+- 未收藏的 worktree 目錄也要加進 `pollTabGit`，否則徽章沒有資料，既有的也會被清掉。
 
 ## 刷新時機
 
