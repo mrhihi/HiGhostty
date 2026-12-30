@@ -1536,8 +1536,9 @@ function appendTabRow(parent: HTMLElement, tab: Tab, folder?: FavoriteFolder, ho
   const label = button(tabName(tab), (event) => openRow(tab, event), surface?.cwd); label.className = "row-label"; label.ondblclick = () => inlineRename(tab, label);
   appendIndicators(row, tab, members, label);
   if (members.length > 1) { const count = document.createElement("span"); count.className = "badge"; count.textContent = String(members.length); count.title = t("app.groupTabs", { n: members.length }); row.append(count); }
+  wrapRowMain(row);
   const rowEntry = showTabGit && surface?.cwd ? tabGit.get(surface.cwd) : undefined;
-  // Git state sits at the right end of the content, just before the hotkey/menu slot.
+  // Git state sits at the right end of the content, before the hotkey/menu slot, or on a second line (wrapRowMain).
   if (rowEntry?.info) row.append(tabGitBadge(rowEntry.info, rowEntry.worktree));
   // One slot at the row end: the ⌘N hint at rest, a floating "more" button on
   // hover. The button overlays the hint so hovering never reflows the label.
@@ -1661,14 +1662,22 @@ function appendWorkspaceFavoriteRow(parent: HTMLElement, item: WorkspaceFavorite
   const edit = button("", () => editFavorite(item), t("app.editFavorite")); edit.className = "icon-btn row-action"; edit.innerHTML = icons.pencil;
   row.oncontextmenu = (event) => { event.preventDefault(); if (event.ctrlKey) { openFavoriteShell(item).catch(notify); return; } popupMenu(favoriteMenuItems(item)); };
   row.append(state, label); if (item.tab.tmux) row.append(tmuxMark());
+  wrapRowMain(row);
   const favEntry = showTabGit && item.tab.paths[0] ? tabGit.get(item.tab.paths[0]) : undefined;
   const favGit = favEntry?.info, favWt = favEntry?.worktree;
   if (favGit) row.append(tabGitBadge(favGit, favWt));
   row.append(edit); parent.append(row);
   if (nested) nestRow(row, label, item.tab.paths[0]);
 }
-// Finishes a worktree's row. Its branch gets a line of its own (style.css), and one instant tooltip for the
-// whole row replaces the label's and the badge's; it opens beside the row so the rows below stay readable.
+// Groups everything added to a sidebar row so far (dot, name, marks) into one box. The git badge added after it
+// stays on the same line while both fit and wraps to a second line when they do not (.tab-line in style.css).
+function wrapRowMain(row: HTMLElement) {
+  const main = document.createElement("div"); main.className = "row-main";
+  main.append(...row.childNodes);
+  row.classList.add("tab-line"); row.append(main);
+}
+// Finishes a worktree's row: indents it, and one instant tooltip for the whole row replaces the label's and
+// the badge's; it opens beside the row so the rows below stay readable.
 function nestRow(row: HTMLElement, label: HTMLElement, path = "", branch = "") {
   row.classList.add("nested-row");
   const badge = row.querySelector<HTMLElement>(".tab-git"), git = badge?.getAttribute("aria-label")?.split("\n") ?? [branch];
@@ -1686,11 +1695,10 @@ function appendWorktreeRow(parent: HTMLElement, { worktree, branch, parentFavori
   const label = button(name(path), () => openWorktree(path, main), ""); label.className = "row-label";
   row.oncontextmenu = (event) => { event.preventDefault(); if (event.ctrlKey) { openWorktree(path, main, true).catch(notify); return; } popupMenu(worktreeMenuItems(path, main)); };
   row.append(state, label); if (main.tab.tmux) row.append(tmuxMark());
+  wrapRowMain(row);
   const entry = showTabGit ? tabGit.get(path) : undefined;
   if (entry?.info) row.append(tabGitBadge(entry.info, entry.worktree));
-  // Empty slot: keeps the badge in line with the other rows.
-  const slot = document.createElement("span"); slot.className = "tab-slot";
-  row.append(slot); parent.append(row);
+  parent.append(row);
   nestRow(row, label, path, branch);
 }
 const worktreeLaunchOptions = (path: string, { tab }: WorkspaceFavorite): LaunchOptions =>
@@ -1793,7 +1801,7 @@ function tabGitBadge(info: GitInfo, worktree?: Worktree | null): HTMLElement {
   const g = document.createElement("span");
   g.className = "tab-git" + (isDirty(info) ? " dirty" : "");
   if (worktree) g.insertAdjacentHTML("afterbegin", icons.worktree.replace("<svg ", '<svg class="wt-icon" '));
-  // The branch is its own element so a worktree's row can shorten it without losing the change count.
+  // The branch is its own element so a row can shorten it without losing the change count.
   const text = tabGitText(info, t("git.detached")), branch = document.createElement("span");
   branch.className = "tab-git-branch"; branch.textContent = info.detached ? t("git.detached") : info.branch;
   g.append(branch, text.slice(branch.textContent.length));

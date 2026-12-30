@@ -158,15 +158,18 @@ body:not(.term-pointer) .row:hover { background: var(--hover); }
 .group-children .row { height: 32px; }
 .group-children .status-dot { width: 6px; height: 6px; flex-basis: 6px; }
 /* A worktree under its main favorite: indented once more, with the same faint guide. */
-.nested-row { position: relative; margin-left: 20px; }
+.nested-row { margin-left: 20px; }
 .nested-row::before { content: ""; position: absolute; left: -8px; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--group-color, var(--text-faint)) 35%, transparent); }
-/* A worktree's branch sits on a second line, so a long name and a long branch each get the full width. */
-.nested-row:has(> .tab-git) { height: 48px; padding-bottom: 18px; }
-/* right: row padding + the 28px end slot + gap, so it lines up with the main row's badge. */
-.nested-row > .tab-git { position: absolute; left: 24px; right: 44px; bottom: 5px; max-width: none; display: flex; align-items: center; justify-content: flex-end; line-height: 16px; }
-.group-children .nested-row > .tab-git { left: 22px; }
-.nested-row .tab-git-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-right: 4px; }
-.nested-row .wt-icon { flex: none; }
+/* Sidebar tab rows: the git badge shares the line with the name while both fit, and wraps to a second line when they do not.
+   The right padding holds the end slot, which is out of the flow so it stays on the first line. */
+.tab-line { --line-h: var(--row-h); position: relative; flex-wrap: wrap; height: auto; min-height: var(--line-h); gap: 0 8px; padding: 3px 44px 3px 8px; }
+.group-children .tab-line { --line-h: 32px; height: auto; }
+.row-main { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; height: calc(var(--line-h) - 6px); }
+.tab-line > .tab-git { display: flex; align-items: center; max-width: 100%; margin-left: auto; line-height: 16px; }
+.tab-git-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-right: 4px; }
+.tab-git .wt-icon { flex: none; }
+.tab-line > .tab-slot { position: absolute; right: 8px; top: calc((var(--line-h) - 22px) / 2); }
+.tab-line > .row-action { position: absolute; right: 8px; top: calc((var(--line-h) - 28px) / 2); }
 .tab-block.grouped .favorite-workspace-row.selected { background: color-mix(in srgb, var(--group-color) 16%, transparent); }
 .group-open-all { margin-bottom: 8px; }
 .row-chevron { color: var(--text-faint); display: grid; }
@@ -178,10 +181,10 @@ body:not(.term-pointer) .row:hover { background: var(--hover); }
 @keyframes flash { from { background: var(--selected); } }
 .favorite-icon { display: grid; color: var(--text-muted); }
 /* Tab row end: the ⌘N hint at rest; the "more" button floats over it on hover so the label never reflows. */
-.tab-row { position: relative; cursor: pointer; }
+.tab-row { cursor: pointer; }
 /* A tab's background only means "selected"; alerts use the dot, icon and pill. The id keeps it above the row hover. */
 #tabs .tab-row.selected { background: var(--tab-active); }
-.tab-slot { flex: 0 0 auto; position: relative; display: flex; align-items: center; justify-content: flex-end; width: 28px; height: 22px; margin-left: auto; }
+.tab-slot { flex: 0 0 auto; position: relative; display: flex; align-items: center; justify-content: flex-end; width: 28px; height: 22px; }
 .tab-key { font-family: inherit; font-size: 13px; line-height: 1; color: var(--text-faint); letter-spacing: .02em; transition: opacity 100ms; }
 .row.selected .tab-key { color: var(--text-muted); }
 .tab-more { position: absolute; right: -4px; top: 50%; width: 24px; height: 24px; flex-basis: 24px; transform: translateY(-50%); opacity: 0; pointer-events: none; transition: opacity 100ms; }
@@ -440,8 +443,6 @@ pre { white-space: pre-wrap; max-height: 240px; overflow: auto; }
 /* In a tab row the mark shrinks to a superscript at the name's top right; the label stops stretching so it sits right next to the name. */
 .row-label:has(+ .tmux-mark) { flex: 0 1 auto; }
 .row-label + .tmux-mark { margin: -8px auto 0 -7px; padding: 0 3px; border-radius: 3px; font-size: 8px; line-height: 11px; }
-/* The mark's auto margin already takes the free space; a second auto margin on the slot would split it and leave git/status stranded mid-row. */
-.row:has(.row-label + .tmux-mark) .tab-slot { margin-left: 0; }
 .alert-pill { flex: 0 0 auto; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 8px; background: var(--attention); color: #241a05; font-size: 12px; font-weight: 700; }
 :is(.tab-row, .subtab).has-alert[data-alert="maybe"] .alert-pill { background: transparent; color: var(--attention); border: 1px solid rgb(255 198 107 / .5); }
 @keyframes alert-pulse { 50% { opacity: .35; } }
@@ -673,7 +674,7 @@ body.files-window #files { position: static; transform: none; width: auto; heigh
 .launch-tool-row select { grid-column: span 1; }
 .launch-tool-row .ghost-btn { grid-column: 1 / -1; justify-self: end; }
 .launch-model-label { grid-column: 1 / -1; color: var(--text); font-weight: 600; }
-.tab-git { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--accent); }
+.tab-git { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--accent); }
 .tab-git.dirty { color: var(--danger); }
 .tab-git .wt-icon { color: var(--worktree); width: 15px; height: 15px; stroke-width: 2.2; margin-right: 3px; vertical-align: -3px; }
 #tooltip { position: fixed; z-index: 1000; max-width: 320px; padding: 4px 8px; border-radius: var(--radius-row); background: var(--surface-2); color: var(--text); border: 1px solid var(--pressed); font-size: 12px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; box-shadow: 0 4px 12px rgb(0 0 0 / .25); }
