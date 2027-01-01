@@ -25,10 +25,12 @@
 | `tab list [--here]` | all | 各視窗的頁籤與終端機（id、cwd、title、exited、tmux、是否為呼叫者）；每個頁籤的 `favorite` 是所屬收藏的 id（子頁籤看根頁籤，沒有則為 null）；`--here` 只列呼叫者所在的視窗 |
 | `favorite list` | caller | 收藏清單 `{favorites:[{id, name, group, path, open}]}`：`group` 是群組名稱（未分組為 null），`path` 是第一個路徑，`open` 是在**呼叫者視窗**開著的實例（根頁籤）id，空陣列代表這個視窗沒開 |
 | `agent list [--here]` | all | 偵測到 agent 的終端機與狀態 `blocked`／`working`／`idle`（`agentState`） |
-| `surface read <id> [--lines N] [--scrollback]` | surface | 讀畫面；`--scrollback` 含捲動緩衝（原生端最多回傳尾端 2 MB），`--lines` 取最後 N 行（上限 5000） |
+| `surface read <id> [--lines N] [--scrollback]` | surface | 讀畫面；`--scrollback` 含捲動緩衝（原生端最多回傳尾端 2 MB），`--lines` 取最後 N 行（上限 5000）。沒有比畫面更早的內容時多回 `viewportOnly:true` 與 `note`，見下方「替代畫面」 |
 | `surface wait <id> (--match 字串…\|--regex 式) [--lines N] [--timeout ms]` | surface | 輪詢到輸出出現；檢查含捲動緩衝的最後 N 行（預設 200），已存在的輸出也算命中 |
 | `agent wait <id> [--until idle\|blocked\|working] [--timeout ms]` | surface | 輪詢到狀態達成；預設 idle 或 blocked；該終端機沒有 agent 回 `not_found` |
 
+
+**替代畫面**：Codex、vim、less 與 tmux client 使用終端機的替代畫面，捲出畫面的內容由程式自己保存，不進捲動緩衝，所以 `surface read --scrollback` 只讀得到目前畫面（與 2 MB 上限無關），`surface wait` 也比對不到捲出畫面的文字。Ghostty 的 C API 沒有提供「是否在替代畫面」，所以 `onlyViewport`（`src/control.ts`）比較全部內容與目前畫面的行數和字數來判斷；剛開、還沒有捲動紀錄的 shell 也會成立，因此 `note` 只說「可能不完整」。要拿 agent 的長回覆，做法寫在 skill 的「取得 agent 的長回覆」（請對方寫到暫存檔）。
 
 「唯讀」的意思是：不開頁籤、不送輸入、不改持久資料、不搶焦點、不開別的 App。因此下面這些屬於唯讀模式也可用：
 
@@ -98,6 +100,7 @@
 3. 分割窗格與第二個視窗各跑一次 `ctl whoami`，回報的 surface／window 正確。
 3a. 開兩個視窗各數個頁籤：`ctl window list` 列出兩個視窗；`ctl tab list` 兩個視窗都在、呼叫者標 `caller:true`；`--here` 只剩自己的視窗。
 3b. 在視窗 A 對視窗 B 的終端機（用 `tab list` 取得 id）跑 `ctl surface read <id> --lines 20`，內容正確；`ctl surface read 不存在的id` 立刻回 `not_found`（不是等逾時）。
+3b-2. shell 執行 `seq 1 500` 後 `ctl surface read <id> --scrollback` 拿到全部行，沒有 `viewportOnly`（加 `--lines 5` 也沒有）；用 `less` 開長檔或跑 Codex 時有 `viewportOnly:true` 與 `note`；不加 `--scrollback` 時一律沒有這兩個欄位。
 3c. `ctl surface wait <id> --match ready --timeout 5000`：另一個視窗的終端機 `sleep 2; echo ready` 後命中；沒有輸出時 5 秒回 `timeout`。
 3d. 在視窗 B 的終端機跑 claude／codex，`ctl agent list` 看得到它與狀態；`ctl agent wait <id> --until blocked` 在出現權限詢問時返回。
 4. 設定改「關閉」→ `ls <資料目錄>/ctl.sock` 不存在、`ctl ping` exit 2；改回「唯讀」或「完整」→ 已開著的終端機立即可用，不必重開。

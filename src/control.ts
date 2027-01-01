@@ -46,7 +46,7 @@ export const OPS: OpSpec[] = [
   { name: "window list", write: false, scope: "all", summary: "列出所有視窗" },
   { name: "tab list", write: false, scope: "all", flags: { here: "boolean" }, summary: "列出各視窗的頁籤與終端機（--here 只列呼叫者所在的視窗）" },
   { name: "agent list", write: false, scope: "all", flags: { here: "boolean" }, summary: "列出偵測到 agent 的終端機與狀態 blocked／working／idle（--here 只列呼叫者所在的視窗）" },
-  { name: "surface read", write: false, scope: "surface", args: ["id"], flags: { lines: "number", scrollback: "boolean" }, summary: "讀終端機畫面；--lines 只取最後 N 行，--scrollback 含捲動緩衝" },
+  { name: "surface read", write: false, scope: "surface", args: ["id"], flags: { lines: "number", scrollback: "boolean" }, summary: "讀終端機畫面；--lines 只取最後 N 行，--scrollback 含捲動緩衝，沒有比畫面更早的內容時回 viewportOnly:true（可能不完整）" },
   { name: "surface wait", write: false, scope: "surface", args: ["id"], flags: { match: "list", regex: "string", lines: "number" }, summary: "等輸出出現（--match 字串可多個、--regex）；檢查最後 --lines 行（預設 200）含捲動緩衝；用 --timeout 限時" },
   { name: "tab new", write: true, flags: { cwd: "string", tmux: "boolean", focus: "boolean", favorite: "string" }, rest: true, summary: "開新頁籤（預設在背景、不搶焦點，--focus 才切過去）；-- 後面是要在 shell 裡執行的命令（--tmux 時改為 tmux 頁籤的啟動命令，命令結束頁籤就關閉）。--favorite 填收藏名稱或 id：新頁籤連結到該收藏（沿用它的 tmux 與環境變數，所以不能加 --tmux）；收藏已在這個視窗開著時成為它的子頁籤" },
   { name: "surface run", write: true, scope: "surface", args: ["id"], rest: true, summary: "在終端機的 shell 提示字元送出一行命令並按 Enter；shell 忙碌時回 busy。-- 後只有一個字詞時視為完整命令列，多個字詞時各自加引號" },
@@ -207,6 +207,20 @@ export function tailLines(text: string, count: number): string {
   while (lines.length && !lines[lines.length - 1]) lines.pop();
   return lines.slice(-Math.max(1, Math.floor(count))).join("\n");
 }
+// `--scrollback` found nothing older than the screen. Full-screen programs (Codex, vim, a tmux client) use the alternate
+// screen, which keeps no history, so what scrolled off is unreadable. Sizes are compared, not text: the two reads happen
+// at different moments and a spinner may change between them. Length matters too: one long wrapped line counts as one line.
+const VIEWPORT_SLACK_CHARS = 200;
+export function onlyViewport(full: string, viewport: string): boolean {
+  const size = (text: string) => {
+    const lines = text.split("\n").map((line) => line.trimEnd());
+    return { lines: lines.length, chars: lines.join("\n").length };
+  };
+  const all = size(full);
+  const screen = size(viewport);
+  return all.lines <= screen.lines && all.chars <= screen.chars + VIEWPORT_SLACK_CHARS;
+}
+export const VIEWPORT_ONLY_NOTE = "只有目前畫面，沒有更早的內容。如果是 Codex 等全螢幕程式或 tmux 頁籤，捲出畫面的內容讀不到，這裡可能不完整。";
 // The first line containing one of the literals or matching the regex; undefined when none does.
 export type Matcher = { literals: string[]; regex?: RegExp };
 export function makeMatcher(flags: Parsed["flags"]): { ok: true; matcher: Matcher } | { ok: false; reply: Reply } {

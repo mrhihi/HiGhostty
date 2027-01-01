@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { OPS, AGENT_KINDS, MAX_KEYS, MAX_PROMPT_CHARS, absentReply, agentCommand, agentInShell, confirmedState, keysProblem, promptProblem, startReady, ALERT_LIMITS, SNIPPET_LIMITS, STATUS_MAX_CHARS, alertInput, snippetInput, favoriteInput, favoriteListResult, favoriteTargetProblem, sameFavorite, FAVORITE_NAME_MAX, statusText, DEFAULT_WAIT_MS, KEY_NAMES, MAX_COMMAND_CHARS, commandLine, commandProblem, isShellName, shellPromptReady, shellQuote, validKey, MAX_WAIT_MS, authorize, claimFor, errReply, findMatch, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, tailLines, usage, waitLimit, waitSatisfied } from "../src/control.ts";
+import { OPS, AGENT_KINDS, MAX_KEYS, MAX_PROMPT_CHARS, absentReply, agentCommand, agentInShell, confirmedState, keysProblem, promptProblem, startReady, ALERT_LIMITS, SNIPPET_LIMITS, STATUS_MAX_CHARS, alertInput, snippetInput, favoriteInput, favoriteListResult, favoriteTargetProblem, sameFavorite, FAVORITE_NAME_MAX, statusText, DEFAULT_WAIT_MS, KEY_NAMES, MAX_COMMAND_CHARS, commandLine, commandProblem, isShellName, shellPromptReady, shellQuote, validKey, MAX_WAIT_MS, authorize, claimFor, errReply, findMatch, helpResult, makeMatcher, okReply, onlyViewport, parseArgv, resolveCaller, tailLines, usage, waitLimit, waitSatisfied } from "../src/control.ts";
 
 const parse = (...argv) => parseArgv(argv);
 
@@ -109,6 +109,17 @@ test("claims: caller scope needs the caller, surface scope the target, all scope
   assert.equal(claim(["surface", "read", "s1"], false, ["s1"]), "owner");
   assert.equal(claim(["surface", "read", "s1"], true, ["s2"]), "none");
   assert.equal(claim(["agent", "wait", "s1"], false, ["s1"]), "owner");
+});
+
+test("onlyViewport: nothing older than the screen was read", () => {
+  assert.equal(onlyViewport("a\nb\nc", "a\nb\nc"), true);
+  // The screen changed between the two reads.
+  assert.equal(onlyViewport("a\nWorking (9s)   \nc", "a\nWorking (10s)\nc"), true);
+  assert.equal(onlyViewport("a\nWorking (10s)\nc", "a\nDone\nc"), true);
+  assert.equal(onlyViewport("old\na\nb\nc", "a\nb\nc"), false);
+  // One long wrapped line: same line count, but most of it is above the screen.
+  assert.equal(onlyViewport("x".repeat(5000), "x".repeat(2000)), false);
+  assert.equal(onlyViewport("", ""), true);
 });
 
 test("tailLines keeps the last lines and drops the blank tail", () => {

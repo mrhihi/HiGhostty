@@ -56,7 +56,7 @@ import { buildRules, formatRuleError, type CompiledRules, type Prompt } from "./
 import builtinRules from "./prompt-rules.json?raw";
 import { formatEnv, normalizeEnv, parseEnv, sameEnv, type Env } from "./tab-env";
 import { newSessionName, restorable, tmuxCommand, validSession, withProgramDir, withProgramPath } from "./tmux";
-import { absentReply, agentCommand, agentInShell, alertInput, authorize, claimFor, favoriteInput, favoriteListResult, favoriteTargetProblem, sameFavorite, commandLine, confirmedState, keysProblem, promptProblem, PROMPT_STALL_MS, shellPromptReady, startReady, commandProblem, errReply, findMatch, isShellName, usage, validKey, helpResult, makeMatcher, okReply, parseArgv, resolveCaller, snippetInput, statusText, tailLines, waitLimit, waitSatisfied, WAIT_STATES, type Claim, type ControlMode, type Parsed, type Reply } from "./control";
+import { absentReply, agentCommand, agentInShell, alertInput, authorize, claimFor, favoriteInput, favoriteListResult, favoriteTargetProblem, sameFavorite, commandLine, confirmedState, keysProblem, promptProblem, PROMPT_STALL_MS, shellPromptReady, startReady, commandProblem, errReply, findMatch, isShellName, usage, validKey, helpResult, makeMatcher, okReply, onlyViewport, VIEWPORT_ONLY_NOTE, parseArgv, resolveCaller, snippetInput, statusText, tailLines, waitLimit, waitSatisfied, WAIT_STATES, type Claim, type ControlMode, type Parsed, type Reply } from "./control";
 import { initTooltips, tooltipPointerLeft } from "./tooltip";
 import { arrangeRows, rowFor, type SidebarRow, type WorktreeList } from "./worktrees";
 import { groupState, subTabLabel, type GroupState } from "./subtabs";
@@ -3629,7 +3629,9 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
     case "surface read": {
       const text = await readText(args.id, flags.scrollback === true);
       const lines = typeof flags.lines === "number" ? Math.min(Math.max(1, flags.lines), 5000) : undefined;
-      return okReply({ surface: args.id, text: lines ? tailLines(text, lines) : text });
+      // Judged on the whole text: after --lines it would always look short.
+      const partial = flags.scrollback === true && onlyViewport(text, await readText(args.id, false));
+      return okReply({ surface: args.id, text: lines ? tailLines(text, lines) : text, ...(partial ? { viewportOnly: true, note: VIEWPORT_ONLY_NOTE } : {}) });
     }
     case "surface wait": {
       const made = makeMatcher(flags);
