@@ -39,7 +39,7 @@ import {
 } from "./model";
 import { initFilesPanel } from "./files-panel";
 import { initPreviewPanel } from "./preview-panel";
-import { gitSummary, gitTip, isDirty, sameGit, sameWorktree, stripHeight, tabGitText, type GitInfo, type Worktree } from "./git";
+import { gitSummary, gitSync, gitTip, isDirty, sameGit, sameWorktree, stripHeight, tabGitText, type GitInfo, type Worktree } from "./git";
 import type { GroupSeed } from "./preview-tabs";
 import { addPreviewFile, importPreviewGroups, previewFromGroups, previewGroups, previewKind, previewOpenTarget, previewPath, relativeToDir, resolveInDir, type PreviewGroups, type PreviewState } from "./preview";
 import { restoreFiles, sameSaved, saveFiles, setDetached, toggleOpen, type FilesState, type SavedFiles } from "./files";
@@ -1756,10 +1756,18 @@ function scheduleLayout() {
 // Layout reruns can come from dragging a divider; cap how often git is asked again per pane.
 const GIT_LAYOUT_AGE_MS = 1000;
 const GIT_POLL_AGE_MS = 4000;
+function appendGitSync(el: HTMLElement, info: GitInfo) {
+  for (const { kind, text } of gitSync(info)) {
+    const part = document.createElement("span");
+    part.className = `git-${kind}`; part.textContent = text;
+    el.append(part);
+  }
+}
 function gitStrip(info: GitInfo): HTMLElement {
   const strip = document.createElement("div");
   strip.className = "git-strip" + (isDirty(info) ? " dirty" : "");
-  strip.textContent = gitSummary(info, { detached: t("git.detached"), noUpstream: t("git.noUpstream"), worktree: "", worktreeMain: "" });
+  strip.textContent = gitSummary({ ...info, ahead: 0, behind: 0 }, { detached: t("git.detached"), noUpstream: t("git.noUpstream"), worktree: "", worktreeMain: "" });
+  appendGitSync(strip, info);
   strip.title = isDirty(info) ? t("git.dirty") : t("git.title");
   return strip;
 }
@@ -1805,6 +1813,7 @@ function tabGitBadge(info: GitInfo, worktree?: Worktree | null): HTMLElement {
   const text = tabGitText(info, t("git.detached")), branch = document.createElement("span");
   branch.className = "tab-git-branch"; branch.textContent = info.detached ? t("git.detached") : info.branch;
   g.append(branch, text.slice(branch.textContent.length));
+  appendGitSync(g, info);
   const tip = gitTip(info, { detached: t("git.detached"), noUpstream: t("git.noUpstream"), worktree: t("git.worktree"), worktreeMain: t("git.worktreeMain") }, worktree);
   if (tip) g.dataset.tip = tip;
   g.setAttribute("aria-label", tip || text);

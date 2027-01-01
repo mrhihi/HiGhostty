@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gitSummary, isDirty, sameGit, stripHeight, STRIP_HEIGHT } from "../src/git.ts";
+import { gitSummary, gitSync, isDirty, sameGit, stripHeight, STRIP_HEIGHT } from "../src/git.ts";
 
 const labels = { detached: "detached", noUpstream: "no upstream" };
 const clean = { branch: "main", detached: false, upstream: true, changed: 0, ahead: 0, behind: 0 };
@@ -18,6 +18,15 @@ test("summary always shows the state; ahead/behind only when non-zero", () => {
   assert.equal(gitSummary({ ...clean, changed: 3, ahead: 2, behind: 1 }, labels), "⎇ main  ● 3  ↑2 ↓1");
   assert.equal(gitSummary({ ...clean, upstream: false }, labels), "⎇ main  ✓  no upstream");
   assert.equal(gitSummary({ ...clean, branch: "", detached: true }, labels), "⎇ detached  ✓");
+});
+
+test("gitSync lists unpushed and unpulled commits separately", () => {
+  const ahead = { kind: "ahead", text: "↑2" }, behind = { kind: "behind", text: "↓1" };
+  assert.deepEqual(gitSync(clean), []);
+  assert.deepEqual(gitSync({ ...clean, ahead: 2 }), [ahead]);
+  assert.deepEqual(gitSync({ ...clean, behind: 1 }), [behind]);
+  assert.deepEqual(gitSync({ ...clean, changed: 3, ahead: 2, behind: 1 }), [ahead, behind]);
+  assert.deepEqual(gitSync({ ...clean, upstream: false }), []);
 });
 
 test("isDirty follows the change count", () => {

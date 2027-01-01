@@ -2,6 +2,17 @@
 
 每個分割窗格底部有一條 20px 的資訊列，顯示該窗格目前目錄的 git 狀態：`⎇ 分支  ✓` 或 `⎇ 分支  ● 有變更的檔案數  ↑ahead ↓behind`。沒有遠端追蹤分支時顯示「無遠端追蹤」。不在 git repo 內的窗格不保留空間。
 
+## 未 push／落後的顏色
+
+頁籤／收藏列的徽章與窗格資訊列都在最後加上箭頭，例如 `main ●3 ↑2 ↓1`：
+
+- `↑n`（`--ahead`，藍）：還沒 push 的 commit；`↓n`（`--behind`，橘黃）：落後遠端的 commit。為 0 時不顯示。
+- 顏色只套在箭頭上；分支與變更數維持綠（乾淨）／紅（有未提交變更），三種狀態可同時看到。
+- App 不會 `git fetch`，落後數是上次 fetch／pull 時的狀態。
+- 沒有遠端追蹤的分支不顯示箭頭，只在 tooltip 與資訊列寫「無遠端追蹤」。
+
+規則只放 `src/git.ts` 的 `gitSync`，DOM 由 `main.ts` 的 `appendGitSync` 共用。
+
 ## 架構
 
 - 狀態查詢：`src-tauri/src/git.rs`（`git_status`）執行 `git -C <path> status --porcelain=v2 --branch -uno`，`GIT_OPTIONAL_LOCKS=0` 避免搶 index lock；參數以陣列傳入，不經 shell。解析函式 `parse_status` 有 `cargo test`。
@@ -46,3 +57,4 @@
 4. 關閉窗格後不殘留資訊列；detached HEAD 顯示本地化的「分離的 HEAD」。
 5. 英文與繁中切換時 tooltip 文字正確。
 6. `git worktree add ../wt-x`：主 repo 頁籤無圖示、`wt-x` 頁籤有圖示；滑過徽章 tooltip 立即出現、不被側欄裁切，移開即消失；`git worktree remove` 後圖示消失。
+7. 有未 push commit 時徽章與資訊列出現藍色 `↑n`，push 後消失；fetch 到新 commit 後出現橘黃 `↓n`，pull 後消失；同時有未提交變更時 `●n` 仍是紅色。側欄縮窄時先截短分支名，箭頭保持完整。

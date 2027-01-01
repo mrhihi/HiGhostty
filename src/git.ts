@@ -16,17 +16,28 @@ export const STRIP_HEIGHT = 20;
 // Pixels the strip takes from the bottom of a pane. Panes outside a repo keep the full height.
 export const stripHeight = (info: GitInfo | null | undefined): number => (info ? STRIP_HEIGHT : 0);
 
+// Commits not pushed yet (ahead) and not pulled yet (behind); the two are colored separately.
+// Empty when in sync or without an upstream. Behind is as of the last fetch: the app never fetches.
+export type GitSync = { kind: "ahead" | "behind"; text: string };
+export function gitSync(info: GitInfo): GitSync[] {
+  const parts: GitSync[] = [];
+  if (info.upstream && info.ahead) parts.push({ kind: "ahead", text: `↑${info.ahead}` });
+  if (info.upstream && info.behind) parts.push({ kind: "behind", text: `↓${info.behind}` });
+  return parts;
+}
+
 // "⎇ main  ● 3  ↑2 ↓1": the change count (or ✓ when clean) is always shown; ahead/behind only
 // when non-zero; a note when there is no upstream.
 export function gitSummary(info: GitInfo, labels: GitLabels): string {
   const parts = [`⎇ ${info.detached ? labels.detached : info.branch}`];
   parts.push(info.changed ? `● ${info.changed}` : "✓");
   if (!info.upstream) parts.push(labels.noUpstream);
-  else if (info.ahead || info.behind) parts.push([info.ahead && `↑${info.ahead}`, info.behind && `↓${info.behind}`].filter(Boolean).join(" "));
+  const sync = gitSync(info);
+  if (sync.length) parts.push(sync.map((part) => part.text).join(" "));
   return parts.join("  ");
 }
 
-// Tab row version: "main ●3" / "main ✓", no upstream or ahead/behind text.
+// Tab row version: "main ●3" / "main ✓". The badge adds gitSync() after it; no upstream text.
 export const tabGitText = (info: GitInfo, detached: string): string =>
   `${info.detached ? detached : info.branch} ${info.changed ? `●${info.changed}` : "✓"}`;
 

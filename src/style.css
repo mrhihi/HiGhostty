@@ -16,6 +16,8 @@
   --accent: #77dfc0;
   --tmux: #8aa8ff;
   --worktree: #2f9e6b;
+  --ahead: #7cb7ff;
+  --behind: #f2b155;
   --accent-ink: #0d1f1a;
   --attention: #ffc66b;
   --danger: #ff8f9a;
@@ -680,6 +682,11 @@ body.files-window #files { position: static; transform: none; width: auto; heigh
 #tooltip { position: fixed; z-index: 1000; max-width: 320px; padding: 4px 8px; border-radius: var(--radius-row); background: var(--surface-2); color: var(--text); border: 1px solid var(--pressed); font-size: 12px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; box-shadow: 0 4px 12px rgb(0 0 0 / .25); }
 #tooltip[hidden] { display: none; }
 .git-strip { position: absolute; left: 0; right: 0; bottom: 0; height: 20px; line-height: 20px; padding: 0 8px; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--accent); background: rgb(119 223 192 / .16); user-select: none; -webkit-user-select: none; pointer-events: none; }
+/* Unpushed / unpulled commits keep their own color in clean and dirty badges alike. */
+.git-ahead, .git-behind { flex: none; margin-left: 4px; }
+.git-ahead { color: var(--ahead); }
+.git-behind { color: var(--behind); }
+.git-strip > :is(.git-ahead, .git-behind) { margin-left: 8px; }
 .git-strip.dirty { color: var(--danger); background: var(--danger-soft); }
 .preview-markdown .mermaid-diagram { margin: 1em 0; text-align: center; overflow: auto; }
 /* The global icon rule (svg { 16px; fill: none; stroke }) must not reach the diagram. */
