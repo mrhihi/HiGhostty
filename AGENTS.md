@@ -41,11 +41,12 @@
 - ⌘⇧P 在原生 local monitor 攔截；面板內快捷鍵避開 Ghostty app 層綁定（例如 ⌘N）。輸入法選字中不處理 Enter／方向鍵。
 - 匹配與排序邏輯只放 `src/snippets.ts` 並補 `tests/snippets.test.mjs`；改完照驗收清單實機操作。
 
-## 待處理提示（`src/attention.ts`、`src/prompt-rules.{ts,json}`、`bridge.m` 的 `scan`）
+## 待處理提示（`src/attention.ts`、`src/program-status.ts`、`src/prompt-rules.{ts,json}`、`bridge.m` 的 `scan`）
 
 修改響鈴／agent 等待偵測或辨識規則前，先讀 `docs/attention.md`。重點：
 
-- 判定邏輯只放 `src/attention.ts`，規則載入與合併只放 `src/prompt-rules.ts`，並補 `tests/attention.test.mjs`、`tests/prompt-rules.test.mjs`。沒有 hook 機制，只靠響鈴／通知／標題 spinner 與畫面辨識。
+- 判定邏輯只放 `src/attention.ts`，規則載入與合併只放 `src/prompt-rules.ts`，並補 `tests/attention.test.mjs`、`tests/prompt-rules.test.mjs`。agent 狀態以程式回報的 OSC 7501 為主，沒有回報（非 live）才靠標題 spinner 與畫面辨識；響鈴／通知兩者都有。
+- OSC 7501 的解析、紀錄與 live 規則只放 `src/program-status.ts` 並補 `tests/program-status.test.mjs`。狀態提示一律經 `main.ts` 的 `syncStatus` 由紀錄推導，不要另外 `raiseAlert`；`msg` 是不可信文字，只用 `textContent` 顯示。
 - 比對用的字串（關鍵字、頁尾、agent 行程名）放在規則檔 `src/prompt-rules.json`（使用者可用資料目錄的 `prompt-rules.json` 覆蓋），不要寫死在程式裡；規則檔必須維持可通過 `buildRules`，新增規則要補測試案例。
 - 使用者規則檔有誤時整份退回內建規則並顯示原因，不可讓偵測失效。
 - 「待處理」是頂部浮層（`src/attention-drop.ts`，HTML），靠 `overlay-cutout` 顯示，細節見 `docs/attention.md`；不要做會被終端機 NSView 蓋住的浮層。

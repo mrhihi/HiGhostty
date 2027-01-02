@@ -101,6 +101,146 @@ patch('src/apprt/surface.zig', 'highostty_closing', ('''        // Surface messa
     ('const build_config = @import("../build_config.zig");\n', 'const build_config = @import("../build_config.zig");\nconst global = @import("../global.zig");\n'),
 )
 
+# OSC 7501 (Program Status Protocol): the engine parses it but drops the result.
+# Reports reach the host as the validated body text. The body "prompt" is ours: a
+# shell prompt appeared after a report. It can't clash, since a report needs "state=".
+patch('src/apprt/surface.zig', 'program_status: WriteReq',
+    ('    pwd_change: WriteReq,\n', '''    pwd_change: WriteReq,
+
+    /// An OSC 7501 report body, or "prompt"; see StreamHandler.programStatus.
+    program_status: WriteReq,
+'''),
+    # Added by the highostty_closing patch above.
+    ('            .pwd_change => |req| req.deinit(),\n', '            .pwd_change, .program_status => |req| req.deinit(),\n'),
+)
+patch('src/apprt/action.zig', 'program_status: ProgramStatus',
+    ('    resize_window: ResizeWindow,\n', '''    resize_window: ResizeWindow,
+
+    /// A program reported its status (OSC 7501).
+    program_status: ProgramStatus,
+'''),
+    ('        resize_window,\n', '        resize_window,\n        program_status,\n'),
+    ('pub const Pwd = struct {\n', '''pub const ProgramStatus = struct {
+    body: [:0]const u8,
+
+    // Sync with: ghostty_action_program_status_s
+    pub const C = extern struct {
+        body: [*:0]const u8,
+    };
+
+    pub fn cval(self: ProgramStatus) C {
+        return .{ .body = self.body.ptr };
+    }
+};
+
+pub const Pwd = struct {
+'''),
+)
+patch('include/ghostty.h', 'ghostty_action_program_status_s',
+    ('} ghostty_action_pwd_s;\n', '''} ghostty_action_pwd_s;
+
+// apprt.action.ProgramStatus.C
+typedef struct {
+  const char* body;
+} ghostty_action_program_status_s;
+'''),
+    ('  GHOSTTY_ACTION_RESIZE_WINDOW,\n', '  GHOSTTY_ACTION_RESIZE_WINDOW,\n  GHOSTTY_ACTION_PROGRAM_STATUS,\n'),
+    ('  ghostty_action_open_config_e open_config;\n} ghostty_action_u;', '  ghostty_action_open_config_e open_config;\n  ghostty_action_program_status_s program_status;\n} ghostty_action_u;'),
+)
+patch('src/Surface.zig', '.program_status',
+    ('        .close => self.close(),\n', '''        .program_status => |w| {
+            defer w.deinit();
+
+            const str = try self.alloc.dupeSentinel(u8, w.slice(), 0);
+            defer self.alloc.free(str);
+
+            _ = try self.rt_app.performAction(
+                .{ .surface = self },
+                .program_status,
+                .{ .body = str },
+            );
+        },
+
+        .close => self.close(),
+'''),
+    # The reset key binding resets the terminal without going through StreamHandler.
+    ('''        .reset => {
+            self.renderer_state.mutex.lockUncancelable(global.io());
+            defer self.renderer_state.mutex.unlock(global.io());
+            self.renderer_state.terminal.fullReset();
+        },
+''', '''        .reset => {
+            {
+                self.renderer_state.mutex.lockUncancelable(global.io());
+                defer self.renderer_state.mutex.unlock(global.io());
+                self.renderer_state.terminal.fullReset();
+            }
+            _ = try self.rt_app.performAction(
+                .{ .surface = self },
+                .program_status,
+                .{ .body = "state=clear" },
+            );
+        },
+'''),
+)
+patch('src/termio/stream_handler.zig', 'highostty_program_status',
+    ('    seen_title: bool = false,\n', '''    seen_title: bool = false,
+
+    /// True if an OSC 7501 report arrived since the last shell prompt.
+    highostty_program_status: bool = false,
+'''),
+    ('''            .osc_unknown,
+            .program_status,
+            => {},
+''', '''            .osc_unknown,
+            => {},
+'''),
+    ('            .progress_report => self.progressReport(value),\n', '''            .progress_report => self.progressReport(value),
+            .program_status => self.programStatus(value),
+'''),
+    ('        self.progressReport(.{ .state = .remove });\n', '''        self.progressReport(.{ .state = .remove });
+
+        self.highostty_program_status = false;
+        self.surfaceMessageWriter(.{ .program_status = .{ .stable = "state=clear" } });
+'''),
+    ('''            .fresh_line,
+            .fresh_line_new_prompt,
+            .new_command,
+''', '''            .fresh_line,
+            .new_command,
+'''),
+    ('            // Handled by Terminal, no special handling by us\n', '''            .fresh_line_new_prompt => if (self.highostty_program_status) {
+                self.highostty_program_status = false;
+                self.surfaceMessageWriter(.{ .program_status = .{ .stable = "prompt" } });
+            },
+
+            // Handled by Terminal, no special handling by us
+'''),
+    ('    /// Display a GUI progress report.\n', '''    /// Answer an OSC 7501 support query, or pass a report on to the surface.
+    fn programStatus(self: *StreamHandler, cmd: terminal.osc.Command.ProgramStatus) void {
+        switch (cmd) {
+            .query => |terminator| switch (terminator) {
+                inline else => |t| self.messageWriter(.{
+                    .write_stable = "\\x1b]7501;" ++
+                        terminal.osc.program_status.query_reply ++
+                        comptime t.string(),
+                }),
+            },
+            .report => |report| {
+                const req = apprt.surface.Message.WriteReq.init(self.alloc, report.data) catch |err| {
+                    log.warn("error notifying surface of program status err={}", .{err});
+                    return;
+                };
+                self.highostty_program_status = true;
+                self.surfaceMessageWriter(.{ .program_status = req });
+            },
+        }
+    }
+
+    /// Display a GUI progress report.
+'''),
+)
+
 # Compile the unchanged Metal shader source using the macOS runtime compiler.
 # Xcode 27 distributes its offline Metal tools separately; no system SDK is edited.
 patch('src/build/SharedDeps.zig', 'highostty runtime Metal compilation', ('''        const metallib = self.metallib.?;

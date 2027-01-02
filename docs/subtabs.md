@@ -56,7 +56,7 @@
 規則只放 `src/subtabs.ts`，測試在 `tests/subtabs.test.mjs`。
 
 - 左側根頁籤列與窄欄按鈕顯示整組的狀態（`groupState`）：
-  - 待處理：取等級最高的，等級是 agent > prompt > signal（`attention.ts` 的 `alertRank`）。
+  - 待處理：取等級最高的，等級是 agent > status > prompt > signal（`attention.ts` 的 `alertRank`）。
   - busy：任一終端機在動就算。
   - 結束：全部終端機都結束才算。
 - 組內有浮動頁籤時，根頁籤列也顯示浮動圖示；橫向列只標在浮動的那個頁籤上（見 `docs/float-pane.md`）。

@@ -50,7 +50,7 @@ test "${HIGHOSTTY_ENV:-}" = 1
 "$HIGHOSTTY_CLI" ctl agent list     # 偵測到 agent 的終端機與狀態
 ```
 
-終端機 id 是 UUID，跨視窗都有效。`agent list` 的狀態：`working`（執行中）、`blocked`（正在等人回答）、`idle`（等輸入）。這是從畫面判斷的，`idle` 不保證沒有背景工作。
+終端機 id 是 UUID，跨視窗都有效。`agent list` 的狀態：`working`（執行中）、`blocked`（正在等人回答）、`idle`（等輸入）。agent 有回報狀態（OSC 7501）就以回報為準，完成與錯誤都算 `idle`，但畫面上明確有詢問時仍是 `blocked`；tmux 頁籤回報完成或錯誤後改看畫面；沒有回報的從畫面判斷，`idle` 不保證沒有背景工作。
 
 ## 讀與等待（唯讀）
 

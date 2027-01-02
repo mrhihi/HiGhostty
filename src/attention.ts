@@ -1,9 +1,11 @@
 // Pure state for "this terminal wants attention": bell, desktop notification,
-// title spinner stop, or an agent TUI sitting at a recognised prompt. DOM-free
+// title spinner stop, an agent TUI sitting at a recognised prompt, or a program's own status report. DOM-free
 // so it can be tested directly; main.ts renders the result.
+import type { ProgramState } from "./program-status";
 import type { CompiledRules, Prompt, Scope } from "./prompt-rules";
+// "status": reported by the program through OSC 7501 (program-status.ts).
 // "agent": the program itself asked for attention through `highostty ctl alert raise`.
-export type AlertSource = "signal" | "prompt" | "agent";
+export type AlertSource = "signal" | "prompt" | "status" | "agent";
 export type Alert = {
   surfaceId: string;
   source: AlertSource;
@@ -19,8 +21,8 @@ export type Alert = {
 };
 export type AttentionState = ReadonlyMap<string, Alert>;
 
-const RANK: Record<AlertSource, number> = { signal: 1, prompt: 2, agent: 3 };
-// Higher is more reliable (agent > prompt > signal).
+const RANK: Record<AlertSource, number> = { signal: 1, prompt: 2, status: 3, agent: 4 };
+// Higher is more reliable (agent > status > prompt > signal).
 export const alertRank = (alert: Alert) => RANK[alert.source];
 
 export const emptyAttention: AttentionState = new Map();
@@ -189,10 +191,15 @@ export function recognizePrompt(lines: string[], rules: CompiledRules): Prompt |
 // Coarse state of an agent screen: blocked on a prompt (a low-confidence guess
 // counts, so nothing is typed into an unknown question), working (spinner in the
 // title or a `working` footer such as "esc to interrupt"), otherwise idle.
+// `reported` (OSC 7501, while live) replaces the guess; the screen can then only add a confident prompt, so
+// nothing is typed into a question the program did not report.
 export type AgentState = "blocked" | "working" | "idle";
-export function agentState(text: string, title: string, rules: CompiledRules): AgentState {
+export function agentState(text: string, title: string, rules: CompiledRules, reported?: ProgramState): AgentState {
+  if (reported === "blocked") return reported;
   const lines = text.split("\n");
-  if (recognizePrompt(lines, rules)) return "blocked";
+  const prompt = recognizePrompt(lines, rules);
+  if (reported) return prompt && !prompt.low ? "blocked" : reported === "working" ? "working" : "idle";
+  if (prompt) return "blocked";
   if (titleWorking(title)) return "working";
   return nonEmpty(lines).slice(-TAIL_LINES).some((line) => rules.working.some((re) => re.test(line))) ? "working" : "idle";
 }

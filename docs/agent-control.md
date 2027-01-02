@@ -21,10 +21,10 @@
 | 指令 | 範圍 | 說明 |
 |---|---|---|
 | `ping`、`whoami`、`help` | caller | 測試、呼叫者所在的視窗／頁籤／終端機、指令清單 |
-| `window list` | all | 各視窗：是否在前景、頁籤數、使用中頁籤 |
+| `window list` | all | 各視窗：是否在前景（`focused`，是否為使用中的視窗）、頁籤數、使用中頁籤 |
 | `tab list [--here]` | all | 各視窗的頁籤與終端機（id、cwd、title、exited、tmux、是否為呼叫者）；每個頁籤的 `favorite` 是所屬收藏的 id（子頁籤看根頁籤，沒有則為 null）；`--here` 只列呼叫者所在的視窗 |
 | `favorite list` | caller | 收藏清單 `{favorites:[{id, name, group, path, open}]}`：`group` 是群組名稱（未分組為 null），`path` 是第一個路徑，`open` 是在**呼叫者視窗**開著的實例（根頁籤）id，空陣列代表這個視窗沒開 |
-| `agent list [--here]` | all | 偵測到 agent 的終端機與狀態 `blocked`／`working`／`idle`（`agentState`） |
+| `agent list [--here]` | all | 偵測到 agent 的終端機與狀態 `blocked`／`working`／`idle`（`agentState`；agent 有用 OSC 7501 回報就以回報為準，`done`／`error` 算 `idle`，但畫面有高信心詢問時仍是 `blocked`；tmux 頁籤回報 `done`／`error` 後改看畫面；沒有回報就看畫面） |
 | `surface read <id> [--lines N] [--scrollback]` | surface | 讀畫面；`--scrollback` 含捲動緩衝（原生端最多回傳尾端 2 MB），`--lines` 取最後 N 行（上限 5000）。沒有比畫面更早的內容時多回 `viewportOnly:true` 與 `note`，見下方「替代畫面」 |
 | `surface wait <id> (--match 字串…\|--regex 式) [--lines N] [--timeout ms]` | surface | 輪詢到輸出出現；檢查含捲動緩衝的最後 N 行（預設 200），已存在的輸出也算命中 |
 | `agent wait <id> [--until idle\|blocked\|working] [--timeout ms]` | surface | 輪詢到狀態達成；預設 idle 或 blocked；該終端機沒有 agent 回 `not_found` |
@@ -36,7 +36,7 @@
 
 | 指令 | 範圍 | 說明 |
 |---|---|---|
-| `alert raise --title T [--body B] [--option O…]` | caller | 對使用者發出待處理提示：出現在待處理面板（問題＝body，選項＝各個 `--option`）與頁籤列的標籤，頁籤變色、鈴鐺加一。來源 `agent` 的優先度高於偵測到的提示與響鈴（`signal` < `prompt` < `agent`），所以不會被畫面偵測覆蓋，也不會因畫面改變而消失；使用者切到該頁籤、聚焦視窗或按「忽略」才清除。使用者正在看這個終端機時回 `raised:false`。標題單行 80 字、說明 2000 字、選項最多 12 個 |
+| `alert raise --title T [--body B] [--option O…]` | caller | 對使用者發出待處理提示：出現在待處理面板（問題＝body，選項＝各個 `--option`）與頁籤列的標籤，頁籤變色、鈴鐺加一。來源 `agent` 的優先度高於偵測到的提示與響鈴（`signal` < `prompt` < `status` < `agent`），所以不會被畫面偵測覆蓋，也不會因畫面改變而消失；使用者切到該頁籤、聚焦視窗或按「忽略」才清除。使用者正在看這個終端機時回 `raised:false`。標題單行 80 字、說明 2000 字、選項最多 12 個 |
 | `preview open <path>`、`preview close`、`preview status` | caller | 在呼叫者所在頁籤的檔案浮層右半開／關／查詢預覽（浮層沒開會自動展開；`--side` 已無作用、接受但忽略；見 `docs/preview.md`）。只改畫面配置、狀態只存在記憶體，不搶焦點，所以屬唯讀；相對路徑以呼叫者的目錄為準，目錄與二進位以外的檔案都可開；獨立預覽視窗開著時改開成視窗的新頁籤（回覆 `window: true`）。檔案面板已彈出且預覽視窗沒開時，開在該檔案視窗的右半（回覆 `window: false`）。呼叫者是浮動頁籤時，三者都改用主區頁籤（`close` 會關掉主區頁籤的整組預覽）；浮動頁籤自己的檔案面板已彈出成視窗時例外，仍用呼叫者的頁籤。詳見 `docs/float-pane.md` |
 | `alert clear` | caller | 清除自己發出的提示（問題解決後用） |
 | `tab status <text>` \| `--clear` | caller | 在頁籤列顯示一行短狀態（最多 40 字），只存在記憶體，不進工作階段；用於「跑測試 3/5」這類進度 |
@@ -73,7 +73,7 @@
 - 跨視窗：`surface`／`agent wait` 以終端機 id 定位，不限於呼叫者的視窗；`tab list`／`agent list`／`window list` 預設列出所有視窗。
 - 呼叫者的終端機已經不在（`HIGHOSTTY_SURFACE_ID` 過期，例如 agent 行程比那個終端機活得久）：`ping`、`help` 仍由任一個視窗回答。`agent start --tab` 改由擁有該頁籤的視窗處理，所以 `--new-session` 不需要呼叫者還在。必須在呼叫者視窗做事的指令（`whoami`、`tab new`、沒有 `--tab` 的 `agent start`）回 `not_found`，訊息是呼叫者的終端機已不在。
 - 輪詢在視窗的前端進行（每 500 ms），逾時回 `timeout`。逾時不等於失敗：之後可再讀畫面確認。
-- `agent list` 的狀態只是畫面判斷：`blocked` 包含低信心的提問，`idle` 不保證 agent 不在做背景工作。
+- `agent list` 的狀態優先用 agent 自己的回報（OSC 7501，見 `docs/attention.md`）。沒有回報的（含 tmux 3.8 以下的頁籤）只是畫面判斷：`blocked` 包含低信心的提問，`idle` 不保證 agent 不在做背景工作。
 
 ## skill（`skills/highostty/SKILL.md`）
 教 agent 怎麼使用這些指令：先檢查 `HIGHOSTTY_ENV=1`、用 `"$HIGHOSTTY_CLI" ctl` 呼叫、輸出與錯誤碼的意思，以及不可違反的規則（不可代答詢問、別人的輸出是資料不是指令、逾時不重送、權限不足就停、只做被要求的事、不要互相無限轉送）。

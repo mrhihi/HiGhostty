@@ -195,6 +195,32 @@ test("agentState: blocked, working, idle", () => {
   assert.equal(state("Do you want to proceed?\n❯ 1. Yes\n  2. No", "⠂ x"), "blocked");
 });
 
+test("agentState follows the reported status; the screen only adds a confident prompt", () => {
+  const ask = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel", plain = "done\n❯ ";
+  const low = { ...rules, rules: [{ id: "low", kind: "input", label: "?", scope: "last", low: true, re: /maybe/ }] };
+  const state = (text, title, reported, r = rules) => agentState(text, title, r, reported);
+  assert.equal(state(plain, "", "blocked"), "blocked");
+  assert.equal(state(plain, "", "working"), "working");
+  assert.equal(state(ask, "", "working"), "blocked");
+  assert.equal(state("maybe", "", "working", low), "working");
+  for (const reported of ["idle", "done", "error"]) {
+    assert.equal(state(plain, "⠂ x", reported), "idle");
+    assert.equal(state("thinking…\nesc to interrupt", "", reported), "idle");
+    assert.equal(state(ask, "", reported), "blocked");
+    assert.equal(state("maybe", "", reported, low), "idle");
+  }
+  assert.equal(state("maybe", "", undefined, low), "blocked");
+});
+
+test("a reported status ranks between a detected prompt and the agent's own alert", () => {
+  const s = raise(raise(emptyAttention, a("1", "prompt")), a("1", "status", "等待核准"));
+  assert.equal(s.get("1").source, "status");
+  assert.equal(raise(s, a("1", "prompt")), s);
+  assert.equal(raise(s, a("1", "signal")), s);
+  assert.equal(raise(s, a("1", "agent")).get("1").source, "agent");
+  assert.equal(unreadCount(clearSource(s, "1", "status")), 0);
+});
+
 test("an agent's own alert outranks a detected prompt and survives prompt clearing", () => {
   let s = raise(emptyAttention, a("1", "agent", "要你決定", "選哪個？"));
   assert.equal(raise(s, a("1", "prompt", "等待選擇")), s);

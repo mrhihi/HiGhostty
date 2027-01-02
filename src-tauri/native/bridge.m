@@ -38,8 +38,8 @@ static NSMutableArray<id> *observers;
 static void flushLatest(NSString *identifier);
 static void emit(NSString *window, NSDictionary *event) {
     if (!eventCallback || shuttingDown || !window) return;
-    // 其他事件不可搶在暫存的標題／目錄之前（見 emitLatest）。
-    if (![event[@"type"] isEqual:@"title"] && ![event[@"type"] isEqual:@"cwd"]) flushLatest(event[@"id"]);
+    // 其他事件不可搶在暫存的事件之前（見 emitLatest）。
+    if (![@[@"title",@"cwd",@"program-status"] containsObject:event[@"type"]]) flushLatest(event[@"id"]);
     NSData *json = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
     NSString *text = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     eventCallback(window.UTF8String, text.UTF8String);
@@ -191,6 +191,8 @@ static NSString *HGResolveTerminalPath(NSString *text,NSString *cwd,BOOL *isDir)
 @property BOOL closing;
 @property NSDictionary *pendingTitle; // 尚未送給前端的最新標題／目錄事件（emitLatest）
 @property NSDictionary *pendingCwd;
+@property NSMutableDictionary<NSString *,NSString *> *pendingStatus; // 尚未送給前端的 OSC 7501 body（queueStatus）
+@property NSMutableOrderedSet<NSString *> *pendingStatusOrder; // pendingStatus 的 key，由舊到新
 @property NSTimeInterval lastLatest;
 @property BOOL latestScheduled;
 @property NSTimeInterval lastBell;
@@ -1025,23 +1027,55 @@ static void toggleQuickTerminal(NSString *owner) {
     HGSurface *s=focused(owner);if(s)[window makeFirstResponder:s];
 }
 static void sendLatest(HGSurface *s) {
-    NSDictionary *cwd=s.pendingCwd,*title=s.pendingTitle;if(!cwd&&!title)return;
-    s.pendingCwd=nil;s.pendingTitle=nil;s.lastLatest=NSProcessInfo.processInfo.systemUptime;
+    NSDictionary *cwd=s.pendingCwd,*title=s.pendingTitle,*status=s.pendingStatus;if(!cwd&&!title&&!status)return;
+    NSArray *order=s.pendingStatusOrder.array;
+    s.pendingCwd=nil;s.pendingTitle=nil;s.pendingStatus=nil;s.pendingStatusOrder=nil;s.lastLatest=NSProcessInfo.processInfo.systemUptime;
+    // 狀態先送：前端要先知道有回報，才不會再從標題猜狀態。
+    if(status)emit(s.owner,@{@"type":@"program-status",@"id":s.identifier,@"bodies":[status objectsForKeys:order notFoundMarker:@""]});
     if(cwd)emit(s.owner,cwd);
     if(title)emit(s.owner,title);
 }
 static void flushLatest(NSString *identifier) {if(identifier.length)sendLatest(surfaces[identifier]);}
-// 標題與目錄只有最新值有意義：每個終端機每 50ms 最多送一次，最後一個一定會送。
+// 標題與目錄只有最新值有意義，程式狀態每個 id 只有最新一筆有意義：每個終端機每 50ms 最多送一次，最後一個一定會送。
 // 程式全速改標題時若逐一送，WebView 消化不完，會吃掉數 GB 記憶體並讓整個 App 停止回應。
-static void emitLatest(HGSurface *s,NSDictionary *event) {
+static void scheduleLatest(HGSurface *s) {
     const NSTimeInterval interval=0.05;
-    if([event[@"type"] isEqual:@"title"])s.pendingTitle=event;else s.pendingCwd=event;
     // 引擎忙著處理大量訊息時 main queue 的計時器輪不到執行，所以這裡也要看時間。
     NSTimeInterval wait=s.lastLatest+interval-NSProcessInfo.processInfo.systemUptime;
     if(wait<=0){sendLatest(s);return;}
     if(s.latestScheduled)return;
     s.latestScheduled=YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(wait*NSEC_PER_SEC)),dispatch_get_main_queue(),^{s.latestScheduled=NO;if(!s.closing)sendLatest(s);});
+}
+static void emitLatest(HGSurface *s,NSDictionary *event) {
+    if([event[@"type"] isEqual:@"title"])s.pendingTitle=event;else s.pendingCwd=event;
+    scheduleLatest(s);
+}
+// 暫存用的 key：「種類:id」，根紀錄的 id 是空字串。clear 與 report 分開記：之後同 id 的 report 不可蓋掉 clear，
+// 否則子層不會被清除。讀法同引擎的解析器：去掉前後空白、略過含不合法字元的值、重複的 key 取最後一個。
+static NSString *statusKey(const char *body) {
+    if(!strcmp(body,"prompt"))return @"prompt";
+    char identifier[129]="";BOOL clear=NO;
+    char *copy=strdup(body),*rest=copy,*field;
+    while((field=strsep(&rest,":"))) {
+        char key[17],value[129];int length=0;
+        if(sscanf(field," %16[^ =] = %128[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.+,/=-] %n",key,value,&length)!=2||field[length])continue;
+        if(!strcmp(key,"id"))strlcpy(identifier,value,sizeof(identifier));
+        else if(!strcmp(key,"state"))clear=!strcmp(value,"clear");
+    }
+    free(copy);
+    char result[136];snprintf(result,sizeof(result),"%s:%s",clear?"clear":"report",identifier);
+    return @(result);
+}
+static void queueStatus(HGSurface *s,const char *body) {
+    NSString *key=statusKey(body);
+    // 有意義的欄位都是 ASCII；未知欄位可能不是 UTF-8，不可因此丟掉整筆回報。
+    NSString *text=[NSString stringWithUTF8String:body] ?: [NSString stringWithCString:body encoding:NSISOLatin1StringEncoding];
+    if(!s.pendingStatus||[key isEqualToString:@"clear:"]){s.pendingStatus=[NSMutableDictionary dictionary];s.pendingStatusOrder=[NSMutableOrderedSet orderedSet];}
+    [s.pendingStatusOrder removeObject:key];
+    if(s.pendingStatusOrder.count>=256){[s.pendingStatus removeObjectForKey:s.pendingStatusOrder.firstObject];[s.pendingStatusOrder removeObjectAtIndex:0];}
+    [s.pendingStatusOrder addObject:key];s.pendingStatus[key]=text;
+    scheduleLatest(s);
 }
 static bool performAction(ghostty_app_t app,ghostty_target_s target,ghostty_action_s action) {
     HGSurface *surface=target.tag==GHOSTTY_TARGET_SURFACE?(__bridge HGSurface *)ghostty_surface_userdata(target.target.surface):focused(lastWindow);
@@ -1050,6 +1084,7 @@ static bool performAction(ghostty_app_t app,ghostty_target_s target,ghostty_acti
     switch(action.tag) {
         case GHOSTTY_ACTION_PWD: shellPid(surface);surface.cwd=str(action.action.pwd.pwd);event=@{@"type":@"cwd",@"id":identifier,@"path":surface.cwd};break;
         case GHOSTTY_ACTION_SET_TITLE: surface.title=str(action.action.set_title.title);event=@{@"type":@"title",@"id":identifier,@"title":surface.title};break;
+        case GHOSTTY_ACTION_PROGRAM_STATUS:if(surface&&action.action.program_status.body)queueStatus(surface,action.action.program_status.body);return true;
         case GHOSTTY_ACTION_SET_TAB_TITLE:event=@{@"type":@"tab-title",@"id":identifier,@"title":str(action.action.set_tab_title.title)};break;
         case GHOSTTY_ACTION_NEW_WINDOW:event=@{@"type":@"new-window",@"id":identifier};break;
         case GHOSTTY_ACTION_NEW_TAB:event=@{@"type":@"new-tab",@"id":identifier};break;

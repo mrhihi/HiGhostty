@@ -16,6 +16,15 @@
 - 找不到 tmux 時恢復會提示並略過。
 - 啟動命令附 `-e HIGHOSTTY_*=…`（tmux 3.2 起；`control_env` 檢查版本，過舊就不加），讓 pane 裡的程式能用 `highostty ctl`，見 `docs/agent-control.md`。`-A` 接上既有 session 時 tmux 忽略 `-e`。
 
+## agent 狀態回報（OSC 7501）
+
+tmux 3.9 起才支援。程式在 pane 裡問的是 tmux，不是 HiGhostty；3.8 以下（含 3.8a、3.8b）不回覆，所以那些頁籤繼續用畫面辨識（`docs/attention.md`）。
+
+- 3.9 起 tmux 會詢問外層終端機，支援就轉送使用中 pane 的狀態。每個窗格各自一個 session，剛好一對一，不用改 `tmuxCommand`。
+- tmux 只轉送根紀錄，帶 `id` 的回報（例如子 agent）會被丟掉。
+- `done`／`error` 之後 pane 回到 shell 提示符號時，tmux 不會通知外層（3.9-rc 實測；`working` 則會送 `state=clear`）。所以 tmux 頁籤收到 `done`／`error` 就回到畫面辨識，「已完成／發生錯誤」仍保留到看過；`blocked`／`working`／`idle` 照常以回報為準。規則在 `liveState` 的 `tmux` 參數。
+- 升級 tmux 後，要等舊的 tmux server 結束（所有 session 都關閉）才會用到新版。
+
 ## 額外環境變數
 
 頁籤／收藏設定的環境變數（`env`，邏輯在 `src/tab-env.ts`）經 `tmuxCommand` 的 `-e` 帶入新 session；使用者指定 `PATH` 時優先於登入 shell 的 PATH，內建 `HIGHOSTTY_*` 一律勝出。tmux 3.2 以下不支援 `-e`，自訂變數不會生效。值以明文出現在行程命令列，不要放密碼。
@@ -28,6 +37,7 @@
 5. 勾選「隱藏 tmux 狀態列」儲存，底部綠條立即消失；取消勾選恢復；重啟 app 後維持。
 6. 只有 tmux 頁籤時 ⌘Q 不出現強制退出確認。
 7. 解除安裝或改名 tmux：啟動顯示提示、不崩潰。
+8. tmux 3.9 起：頁籤裡的 agent 狀態會顯示在待處理；關掉 App 再接回 session 後狀態會補上；回報 `done` 後在同一頁籤跑不回報的 agent，畫面上的詢問仍會提示。3.8 以下仍由畫面辨識提示。
 
 ## 啟動命令的路徑解析
 

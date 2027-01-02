@@ -51,7 +51,8 @@ import { enableRowDrag } from "./row-drag";
 import { aiToolIcons, icons } from "./icons";
 import { AI_TOOLS, composeLaunch, joinCommand, parseLaunch, resolveIcon, runningTool, splitCommand, supportsCopyOnSelect, type Launch, type RunningTool } from "./launch";
 import { closeAll, onGroupRemoved, openPanel, popDetail, pushDetail, replaceDetail, togglePanel, type Detail, type DrawerState, type Panel } from "./drawer";
-import { agentState, ANSWER_LOCK_MS, attachScreen, badgeText, clear, clearSource, busyStep, emptyAttention, idleStep, menuAnswerable, menuKeys, promptIdentity, promptKey, prune, raise, recognizePrompt, sameMenu, snapshot, sorted, titleSpinnerStopped, unreadCount, type AgentState, type AlertSource, type AttentionState, type BusyTrack, type IdleTrack } from "./attention";
+import { agentState, ANSWER_LOCK_MS, attachScreen, badgeText, clear, clearSource, busyStep, emptyAttention, idleStep, menuAnswerable, menuKeys, promptIdentity, promptKey, prune, raise, recognizePrompt, sameMenu, snapshot, sorted, titleSpinnerStopped, unreadCount, type AgentState, type Alert, type AlertSource, type AttentionState, type BusyTrack, type IdleTrack } from "./attention";
+import { applyStatus, dismissAll, dismissStatus, emptyStatus, endProgram, liveState, noticeKey, seeStatus, statusNotice, type ProgramStatus } from "./program-status";
 import { buildRules, formatRuleError, type CompiledRules, type Prompt } from "./prompt-rules";
 import builtinRules from "./prompt-rules.json?raw";
 import { formatEnv, normalizeEnv, parseEnv, sameEnv, type Env } from "./tab-env";
@@ -115,6 +116,7 @@ type NativeEvent = {
   path?: string;
   title?: string;
   body?: string;
+  bodies?: string[];
   event?: string;
   agent?: string;
   value?: number;
@@ -298,7 +300,10 @@ const attentionDrop = initAttentionDrop({
   focusTerminal,
   notify,
   render: () => renderAttention(),
-  clearAll: () => setAttention(emptyAttention),
+  clearAll: () => {
+    for (const id of attention.keys()) { const status = programs.get(id); if (status) programs.set(id, dismissAll(status)); }
+    setAttention(emptyAttention);
+  },
   closeIcon: icons.close,
 });
 // TODO 浮層（⌘⇧L）同樣共用 overlay-cutout，與其他浮層互斥。
@@ -371,6 +376,7 @@ const suppressedTypes = new Set([
   "cwd",
   "title",
   "tab-title",
+  "program-status",
   "exited",
 ]);
 function notify(e: unknown) {
@@ -1044,12 +1050,16 @@ function savedTab(tab: Tab, sessions = false): SavedTab {
 }
 // ── Attention: bell / notification / agent waiting ──────────────────────────
 let attention: AttentionState = emptyAttention;
+// What each terminal's programs report through OSC 7501.
+const programs = new Map<string, ProgramStatus>();
 const idleTracks = new Map<string, IdleTrack>();
 const busyTracks = new Map<string, BusyTrack>();
 let busy = new Set<string>();
 const dismissed = new Map<string, string>();
 const screens = new Map<string, { text: string; agent: string }>();
-const viewing = (id: string) => { const tab = tabFor(id); return !!tab && document.hasFocus() && (tab === active || tab === floating); };
+// Is this the key window? document.hasFocus() cannot tell: it is false while a native terminal has the focus.
+let windowFocused = false;
+const viewing = (id: string) => { const tab = tabFor(id); return !!tab && windowFocused && (tab === active || tab === floating); };
 function setAttention(next: AttentionState) {
   if (next === attention) return;
   attention = next;
@@ -1061,6 +1071,37 @@ function raiseAlert(id: string, source: AlertSource, title: string, body: string
   setAttention(raise(attention, { surfaceId: id, source, title, body, since: Date.now(), screen, prompt }));
   if (screen === undefined) captureScreen(id).catch(() => {});
 }
+// What the program in a terminal reports now; undefined means "read the screen instead".
+const reportedState = (id: string) => liveState(programs.get(id), !!surfaces.get(id)?.tmuxSession);
+// The prompt on a terminal's screen; only terminals running an agent, or whose program reports its status, are read.
+const promptOn = (id: string, screen: Screen | undefined) =>
+  screen && (screen.agent || reportedState(id)) ? recognizePrompt(screen.text.split("\n"), promptRules) : null;
+// Make the alert match what the program reports. `screen` (from a scan) adds the options of the menu being shown.
+function syncStatus(id: string, screen?: Screen) {
+  const status = programs.get(id) ?? emptyStatus, live = reportedState(id);
+  const record = viewing(id) ? undefined : statusNotice(status);
+  const base = live ? clearSource(attention, id, "prompt") : attention;
+  const current = base.get(id);
+  if (!record) return setAttention(clearSource(base, id, "status"));
+  // A leftover result does not hide the question of whatever runs there now.
+  if (current?.source === "prompt") return;
+  const title = t(noticeKey(record));
+  const same = current?.source === "status" && current.title === title && current.body === record.text ? current : undefined;
+  let prompt = same?.prompt;
+  if (screen) {
+    const seen = record.state === "blocked" ? promptOn(id, screen) : null;
+    prompt = seen && !seen.low ? seen : undefined;
+  }
+  if (same && JSON.stringify(same.prompt) === JSON.stringify(prompt)) return setAttention(base);
+  // Replaced, not merged: raise() would keep the old prompt and count a menu change as a repeat.
+  setAttention(raise(clearSource(base, id, "status"), { surfaceId: id, source: "status", title, body: record.text, since: same?.since ?? Date.now(), screen: screen && snapshot(screen.text), prompt }));
+  if (!screen && attention.get(id)?.source === "status") captureScreen(id).catch(() => {});
+}
+// The person is done with an alert: a dismissed status notice does not return, and no result shows up in place of another alert.
+function handleStatus(alert: Alert) {
+  const status = programs.get(alert.surfaceId);
+  if (status) programs.set(alert.surfaceId, alert.source === "status" ? dismissStatus(status) : seeStatus(status));
+}
 // Freeze what the terminal shows right now into the alert, for the bell panel.
 async function captureScreen(id: string) {
   const result = await native<{ screens?: Record<string, { text: string; agent: string }> }>({ op: "scan", ids: [id], agents: promptRules.agents });
@@ -1069,11 +1110,14 @@ async function captureScreen(id: string) {
   screens.set(id, result.screens![id]);
   setAttention(attachScreen(attention, id, snapshot(text)));
 }
-// force：原生終端機取得第一回應者時，WebView 的 document.hasFocus() 不可靠，直接以原生 focus 事件為準。
-function clearViewed(force = false) {
-  if (!active || (!force && !document.hasFocus())) return;
+function clearViewed() {
+  if (!active || !windowFocused) return;
   let next = attention;
-  for (const tab of [active, floating]) if (tab) for (const id of leaves(tab.tree)) next = clear(next, id);
+  for (const tab of [active, floating]) if (tab) for (const id of leaves(tab.tree)) {
+    next = clear(next, id);
+    const status = programs.get(id);
+    if (status) programs.set(id, seeStatus(status));
+  }
   setAttention(next);
 }
 function alertLabel(id: string) {
@@ -1111,10 +1155,7 @@ async function answerPrompt(surfaceId: string, shown: Prompt, index: number) {
   answering.set(surfaceId, { key: promptIdentity(shown), at: Date.now() });
   renderAttention();
   let sent = false;
-  const read = async () => {
-    const screen = (await scanScreens([surfaceId]))[surfaceId];
-    return screen?.agent ? recognizePrompt(screen.text.split("\n"), promptRules) : null;
-  };
+  const read = async () => promptOn(surfaceId, (await scanScreens([surfaceId]))[surfaceId]);
   const press = async (key: string) => {
     const reply = await native<{ error?: string }>({ op: "key", id: surfaceId, key });
     if (reply?.error) throw new Error(reply.error);
@@ -1205,8 +1246,9 @@ function renderAttention() {
     const live = screens.get(alert.surfaceId)?.text;
     const shown = alert.screen || (live ? snapshot(live) : "");
     // Hook/notification message first, then the captured screen it refers to.
-    bodies.set(alert.surfaceId, [alert.body && !shown.includes(alert.body) ? alert.body : "", shown].filter(Boolean).join("\n\n"));
-    if (alert.prompt) asks.set(alert.surfaceId, [alert.prompt.question, ...alert.prompt.options.map((_, index) => promptLine(alert.prompt!, index))].filter(Boolean).join("\n"));
+    bodies.set(alert.surfaceId, [alert.source !== "status" && alert.body && !shown.includes(alert.body) ? alert.body : "", shown].filter(Boolean).join("\n\n"));
+    const reported = alert.source === "status" && alert.body !== alert.prompt?.question ? alert.body : "";
+    if (alert.prompt || reported) asks.set(alert.surfaceId, [reported, alert.prompt?.question, ...(alert.prompt?.options.map((_, index) => promptLine(alert.prompt!, index)) ?? [])].filter(Boolean).join("\n"));
     else {
       // 只有響鈴／通知時沒有問題可顯示：補上頁籤、目錄、終端機標題，讓人知道是哪裡、大致什麼情況。
       const surface = surfaces.get(alert.surfaceId);
@@ -1214,7 +1256,7 @@ function renderAttention() {
     }
   }
   const metaOf = (alert: (typeof alerts)[number]) => [alert.title, alert.prompt?.low ? t("app.uncertain") : "", alert.count > 1 ? `×${alert.count}` : "", screens.get(alert.surfaceId)?.agent, ago(alert.since)].filter(Boolean).join(" · ");
-  const sig = JSON.stringify([alerts.map((alert) => [alert.surfaceId, alert.source, alertLabel(alert.surfaceId), alert.title, alert.count, screens.get(alert.surfaceId)?.agent, bodies.get(alert.surfaceId), asks.get(alert.surfaceId), alert.prompt?.selected, answering.get(alert.surfaceId)?.key])]);
+  const sig = JSON.stringify([alerts.map((alert) => [alert.surfaceId, alert.source, alertLabel(alert.surfaceId), alert.title, alert.count, screens.get(alert.surfaceId)?.agent, bodies.get(alert.surfaceId), asks.get(alert.surfaceId), alert.prompt?.selected, menuAnswerable(alert.prompt), answering.get(alert.surfaceId)?.key])]);
   const hadCards = lastAttentionSig !== undefined && lastAttentionSig !== "[]";
   // Same content: only refresh the relative times, so scroll positions and focus survive the 1.5s scan.
   if (sig === lastAttentionSig) {
@@ -1246,7 +1288,7 @@ function renderAttention() {
     fold.addEventListener("toggle", () => { if (fold.open) expandedBodies.add(alert.surfaceId); else expandedBodies.delete(alert.surfaceId); });
     // A menu read reliably off the screen can be answered here; the keys are sent only after the screen is read again.
     const choices = document.createElement("div"); choices.className = "alert-options";
-    if (alert.source === "prompt" && menuAnswerable(alert.prompt)) {
+    if ((alert.source === "prompt" || alert.source === "status") && menuAnswerable(alert.prompt)) {
       const shown = alert.prompt, locked = answering.has(alert.surfaceId);
       shown.options.forEach((option, index) => {
         const choice = button(option, () => answerPrompt(alert.surfaceId, shown, index), option);
@@ -1259,7 +1301,7 @@ function renderAttention() {
     const actions = document.createElement("div"); actions.className = "alert-actions";
     actions.append(
       button(t("app.goTo"), () => { attentionDrop.close(false); const tab = tabFor(alert.surfaceId); if (tab) { tab.focused = alert.surfaceId; activate(tab).catch(notify); } }),
-      button(t("app.dismiss"), () => { if (alert.prompt && alert.source === "prompt") dismissed.set(alert.surfaceId, promptKey(alert.prompt)); setAttention(clear(attention, alert.surfaceId)); }),
+      button(t("app.dismiss"), () => { if (alert.prompt && alert.source === "prompt") dismissed.set(alert.surfaceId, promptKey(alert.prompt)); handleStatus(alert); setAttention(clear(attention, alert.surfaceId)); }),
     );
     for (const b of actions.querySelectorAll("button")) b.className = "ghost-btn";
     actions.children[0].setAttribute("data-act", "go"); actions.children[1].setAttribute("data-act", "dismiss");
@@ -1316,7 +1358,7 @@ function toolOf(members: Tab[]): RunningTool | undefined {
 }
 async function scanAttention() {
   clearViewed();
-  const ids = [...surfaces.values()].filter((surface) => !surface.exited && !viewing(surface.id)).map((surface) => surface.id);
+  const ids = [...surfaces.values()].filter((surface) => !surface.exited).map((surface) => surface.id);
   setAttention(prune(attention, (id) => surfaces.has(id)));
   for (const id of [...busyTracks.keys()]) if (!ids.includes(id)) busyTracks.delete(id);
   if (!ids.length) { updateBusy(new Set()); return; }
@@ -1325,11 +1367,18 @@ async function scanAttention() {
   const nextBusy = new Set<string>();
   for (const [id, screen] of Object.entries(found)) {
     screens.set(id, screen);
-    const activity = busyStep(busyTracks.get(id), screen.text, now);
-    busyTracks.set(id, activity.track);
-    if (activity.busy) nextBusy.add(id);
+    const live = reportedState(id);
+    // A watched tab is never busy, but its prompt is still followed: left unanswered, it must alert once the person leaves.
+    if (viewing(id)) busyTracks.delete(id);
+    else {
+      const activity = busyStep(busyTracks.get(id), screen.text, now);
+      busyTracks.set(id, activity.track);
+      if (live ? live === "working" : activity.busy) nextBusy.add(id);
+    }
     const lock = answering.get(id);
-    if (lock && (Date.now() - lock.at > ANSWER_LOCK_MS || promptIdentity((screen.agent ? recognizePrompt(screen.text.split("\n"), promptRules) : null) ?? undefined) !== lock.key)) answering.delete(id);
+    if (lock && (Date.now() - lock.at > ANSWER_LOCK_MS || promptIdentity(promptOn(id, screen) ?? undefined) !== lock.key)) answering.delete(id);
+    syncStatus(id, screen);
+    if (live) { idleTracks.delete(id); dismissed.delete(id); continue; }
     if (!screen.agent) { idleTracks.delete(id); dismissed.delete(id); setAttention(clearSource(attention, id, "prompt")); continue; }
     const step = idleStep(idleTracks.get(id), screen.text, now, promptRules);
     idleTracks.set(id, step.track);
@@ -1338,7 +1387,10 @@ async function scanAttention() {
     if (step.waiting && step.prompt) {
       const current = attention.get(id);
       // Same question already shown, or dismissed by the user: do not raise it again.
-      if (!dismissed.has(id) && !(current?.source === "prompt" && promptKey(current.prompt) === key)) raiseAlert(id, "prompt", step.prompt.label, step.prompt.question, snapshot(screen.text), step.prompt);
+      if (!dismissed.has(id) && !(current?.source === "prompt" && promptKey(current.prompt) === key)) {
+        setAttention(clearSource(attention, id, "status"));
+        raiseAlert(id, "prompt", step.prompt.label, step.prompt.question, snapshot(screen.text), step.prompt);
+      }
     } else if (step.track.since === now) setAttention(clearSource(attention, id, "prompt"));
   }
   for (const id of [...screens.keys()]) if (!surfaces.has(id)) { answering.delete(id); screens.delete(id); idleTracks.delete(id); dismissed.delete(id); }
@@ -2371,6 +2423,7 @@ async function forgetSurface(id: string) {
   const tab = tabFor(id);
   const session = surfaces.get(id)?.tmuxSession;
   surfaces.delete(id);
+  programs.delete(id);
   gitInfo.delete(id);
   gitFetchedAt.delete(id);
   // 指標停在終端機上時 ⌘W 關閉：NSView 已移除，不會再收到 mouseExited，需自行清掉旗標，否則側欄 hover 永遠不顯示。
@@ -2876,7 +2929,7 @@ async function handleEvent(event: NativeEvent) {
         const changed = inputTab() !== tab || tab.focused !== event.id;
         selectTab(tab); rememberFavoriteInstance(tab);
         tab.focused = event.id!;
-        clearViewed(true);
+        clearViewed();
         syncOutlines();
         if (changed) { renderTabs(); if (tab === active) await filesPanel.cwdChanged(s!.cwd); }
         refreshGit(event.id!, GIT_LAYOUT_AGE_MS).catch(() => {});
@@ -2898,9 +2951,16 @@ async function handleEvent(event: NativeEvent) {
     case "notify":
       if (s) raiseAlert(s.id, "signal", event.title || t("app.alertNotification"), event.body || "");
       break;
+    case "program-status":
+      if (s) {
+        const status = (event.bodies ?? []).reduce(applyStatus, programs.get(s.id) ?? emptyStatus);
+        programs.set(s.id, viewing(s.id) ? seeStatus(status) : status);
+        syncStatus(s.id);
+      }
+      break;
     case "title":
       if (s) {
-        if (titleSpinnerStopped(s.title, event.title || "")) raiseAlert(s.id, "signal", t("app.alertStopped"), "");
+        if (!reportedState(s.id) && titleSpinnerStopped(s.title, event.title || "")) raiseAlert(s.id, "signal", t("app.alertStopped"), "");
         s.title = event.title || "";
         // A child's name in the sub-tab bar may be its terminal title; update the text only (titles change often).
         const owner = tabFor(s.id), label = owner && $("subtabs").querySelector(`.subtab[data-tab-id="${CSS.escape(owner.id)}"] .subtab-label`);
@@ -2925,6 +2985,8 @@ async function handleEvent(event: NativeEvent) {
     case "exited":
       if (s) {
         s.exited = true;
+        programs.set(s.id, endProgram(programs.get(s.id) ?? emptyStatus));
+        syncStatus(s.id);
         // tmux 頁籤以命令啟動，Ghostty 會強制 wait-after-command；session 結束就直接關閉，不等按鍵。
         if (s.tmuxSession) {
           if (s.openedAt && Date.now() - s.openedAt < 5000) notify(t("app.tmuxExitedEarly", { command: s.command || "" }));
@@ -3284,7 +3346,11 @@ async function start() {
   // ⌘⇧B while hovering: the terminals slide under a tooltip that is already showing.
   new ResizeObserver(() => { if (tooltipBox) cutTooltip(tooltipBox); }).observe($("terminals"));
   // With a terminal focused the page gets no blur event when the window loses focus.
-  await win.onFocusChanged(({ payload }) => { if (!payload) tooltipPointerLeft(); });
+  await win.onFocusChanged(({ payload }) => {
+    windowFocused = payload;
+    if (payload) clearViewed(); else tooltipPointerLeft();
+  });
+  windowFocused = await win.isFocused();
   await loadLaunchTools();
   const launchSection = createLaunchToolsSection(notify);
   window.addEventListener("focus", () => { loadLaunchTools().then(() => (launchSection as HTMLElement & { rerender?: () => void }).rerender?.()).catch(() => {}); });
@@ -3538,7 +3604,6 @@ async function start() {
     renderTabs();
     if (showTabGit) pollTabGit().catch(() => {});
   };
-  window.addEventListener("focus", () => clearViewed());
   setInterval(() => {
     if (document.visibilityState !== "visible" || closing) return;
     scanAttention().catch(() => {});
@@ -3590,7 +3655,7 @@ async function poll<T>(limit: number, step: () => Promise<T | undefined>): Promi
 // The agent in a terminal and its state, or undefined when no agent is detected there.
 async function pickAgent(id: string) {
   const screen = (await scanScreens([id]))[id];
-  return screen?.agent ? { screen, state: agentState(screen.text, surfaces.get(id)?.title ?? "", promptRules) } : undefined;
+  return screen?.agent ? { screen, state: agentState(screen.text, surfaces.get(id)?.title ?? "", promptRules, reportedState(id)) } : undefined;
 }
 // Poll until `accept` holds on two readings in a row; "gone" when the agent is no longer there.
 async function awaitState(id: string, limit: number, accept: (state: AgentState) => boolean): Promise<AgentState | "gone" | undefined> {
@@ -3646,13 +3711,13 @@ async function runControl(ctx: { caller?: string; mode: ControlMode; input?: unk
       return okReply({ window: win.label, surface: ctx.caller, tab: tab?.id, title: tab && tabName(tab), cwd: ctx.caller && surfaces.get(ctx.caller)?.cwd });
     }
     case "help": return okReply(helpResult());
-    case "window list": return okReply({ focused: document.hasFocus(), tabs: tabs.length, active: active?.id, caller: !!ctx.caller });
+    case "window list": return okReply({ focused: windowFocused, tabs: tabs.length, active: active?.id, caller: !!ctx.caller });
     case "tab list": return okReply({ tabs: visibleTabs.map((tab) => ({ id: tab.id, title: tabName(tab), active: tab === active, favorite: rootOf(tab).favoriteId ?? null, surfaces: leaves(tab.tree).map(describe) })) });
     case "agent list": {
       const owners = new Map(visibleTabs.flatMap((tab) => leaves(tab.tree).map((id) => [id, tab] as const)));
       const ids = [...owners.keys()].filter((id) => !surfaces.get(id)?.exited);
       const found = ids.length ? await scanScreens(ids) : {};
-      return okReply({ agents: Object.entries(found).filter(([, screen]) => screen.agent).map(([id, screen]) => ({ surface: id, tab: owners.get(id)?.id, cwd: surfaces.get(id)?.cwd, agent: screen.agent, state: agentState(screen.text, surfaces.get(id)?.title ?? "", promptRules), caller: id === ctx.caller })) });
+      return okReply({ agents: Object.entries(found).filter(([, screen]) => screen.agent).map(([id, screen]) => ({ surface: id, tab: owners.get(id)?.id, cwd: surfaces.get(id)?.cwd, agent: screen.agent, state: agentState(screen.text, surfaces.get(id)?.title ?? "", promptRules, reportedState(id)), caller: id === ctx.caller })) });
     }
     case "surface read": {
       const text = await readText(args.id, flags.scrollback === true);
