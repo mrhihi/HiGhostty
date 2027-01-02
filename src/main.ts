@@ -61,6 +61,7 @@ import { initTooltips, tooltipPointerLeft } from "./tooltip";
 import { arrangeRows, rowFor, type SidebarRow, type WorktreeList } from "./worktrees";
 import { groupState, subTabLabel, type GroupState } from "./subtabs";
 import { renderSubtabBar } from "./subtab-bar";
+import { createPressGate } from "./press-gate";
 import { cycleTab, entryMember, floatTarget, nextMainTab } from "./float";
 import { initFloatPane } from "./float-pane";
 import "./style.css";
@@ -1350,10 +1351,33 @@ function keepTerminalFocus(list: HTMLElement) {
   list.addEventListener("mousedown", (event) => {
     if (event.target instanceof Element && event.target.closest("button") && !event.target.closest("input")) event.preventDefault();
   });
+  // The second click of a double click on a tab's name belongs to the rename (ondblclick): switching tabs again
+  // or returning the focus would close the rename input right after it opens.
+  list.addEventListener("click", (event) => {
+    if (event.detail === 2 && !event.altKey && event.target instanceof Element && event.target.closest(":is(.tab-row, .subtab) .row-label")) event.stopPropagation();
+  }, true);
   list.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("input, textarea")) return;
     setTimeout(() => { if (!dialogsOpen()) focusTerminal(); }, 0);
   });
+}
+// Redraws of the tab lists wait while the left button is down on one of them, or the click is lost
+// (press-gate.ts).
+const tabPress = createPressGate(() => renderTabs());
+// The open rename input. Redraws wait for it too, or they would close it and save a half-typed name; finishing redraws.
+let renaming: HTMLInputElement | undefined;
+function holdRedrawsWhilePressed() {
+  for (const id of ["tabs", "subtabs", "tab-strip", "favorites"]) $(id).addEventListener("pointerdown", (event) => {
+    // Right and Ctrl clicks open a native menu, which may swallow the pointerup.
+    if (event.button === 0 && !event.ctrlKey) tabPress.press();
+  }, true);
+  // After the click, which follows pointerup in the same task.
+  const release = () => { setTimeout(() => tabPress.release(), 0); };
+  window.addEventListener("pointerup", release);
+  window.addEventListener("pointercancel", release);
+  // In case the pointerup never arrived. Not on blur: the focus going back to the terminal after one click
+  // can land inside the next press.
+  window.addEventListener("pointermove", (event) => { if (!event.buttons) tabPress.release(); });
 }
 function renderTabs() {
   scheduleSessionSave();
@@ -1364,6 +1388,7 @@ function renderTabs() {
     recentMain = [active, ...recentMain.filter((tab) => tab !== active)];
   }
   if (floating) floatPane.setTitle(memberName(floating));
+  if (renaming || tabPress.defer()) return;
   const arranged = rootTabs();
   const list = $("tabs");
   list.replaceChildren();
@@ -1731,9 +1756,10 @@ function renameLinked(tab: Tab, value: string) {
 }
 function inlineRename(tab: Tab, label: HTMLButtonElement) {
   const input = document.createElement("input"); input.className = "inline-rename"; input.value = memberName(tab);
+  renaming = input;
   label.replaceWith(input); input.focus(); input.select();
   let done = false;
-  const finish = (save: boolean) => { if (done) return; done = true; if (save) renameLinked(tab, input.value.trim()); renderTabs(); };
+  const finish = (save: boolean) => { if (done) return; done = true; if (renaming === input) renaming = undefined; if (save) renameLinked(tab, input.value.trim()); renderTabs(); };
   input.onkeydown = (event) => {
     if (event.isComposing) return;
     if (event.key === "Enter") { event.preventDefault(); finish(true); }
@@ -2878,7 +2904,8 @@ async function handleEvent(event: NativeEvent) {
         s.title = event.title || "";
         // A child's name in the sub-tab bar may be its terminal title; update the text only (titles change often).
         const owner = tabFor(s.id), label = owner && $("subtabs").querySelector(`.subtab[data-tab-id="${CSS.escape(owner.id)}"] .subtab-label`);
-        if (owner && label instanceof HTMLElement && owner.focused === s.id) { label.textContent = memberName(owner); label.title = [memberName(owner), s.cwd].filter(Boolean).join("\n"); }
+        // Setting the same text still replaces the text node, which loses a click in progress like a redraw does.
+        if (owner && label instanceof HTMLElement && owner.focused === s.id && label.textContent !== memberName(owner) && !tabPress.defer()) { label.textContent = memberName(owner); label.title = [memberName(owner), s.cwd].filter(Boolean).join("\n"); }
         if (owner && owner === floating) floatPane.setTitle(memberName(owner));
         if (event.id === inputTab()?.focused)
           await win.setTitle(s.title ? `${s.title} — HiGhostty` : "HiGhostty");
@@ -3387,6 +3414,7 @@ async function start() {
   initialized = true;
   keepTerminalFocus($("tabs"));
   keepTerminalFocus($("subtabs"));
+  holdRedrawsWhilePressed();
   // Directories dropped on the app icon (Finder/Dock); may arrive before or after startup.
   const openPending = async () => {
     for (const path of await invoke<string[]>("take_pending_open_paths")) {
